@@ -26,6 +26,37 @@ func probeUnused() int {
 	return unusedMB(string(out))
 }
 
+// attemptsHeldMB is what the job of each runtime directory uses, measured as
+// its own runner does (treeCap): with what macOS compressed, which leaves a
+// job's resident size just when memory is short. Not known elsewhere, where
+// no job may grow.
+func attemptsHeldMB(attempts map[string]ExecRequest) (map[string]int, bool) {
+	if runtime.GOOS != "darwin" {
+		return nil, false
+	}
+	procs, err := capProcs()
+	if err != nil {
+		return nil, false
+	}
+	held := map[string]int{}
+	for dir := range attempts {
+		runner := readPIDFile(dir)
+		if runner <= 1 {
+			continue
+		}
+		var kb int64
+		for _, p := range procs {
+			if p.ppid == runner {
+				for _, v := range capProcsMemKB(jobTree(procs, p.pid)) {
+					kb += v
+				}
+			}
+		}
+		held[dir] = int(kb >> 10)
+	}
+	return held, true
+}
+
 // memPressureNow is Machine.MemPressure: what macOS says, "" elsewhere.
 func memPressureNow() string {
 	level, _, ok := sysctlMemPressure()

@@ -48,6 +48,19 @@ func memBoundsOf(req ExecRequest) memBounds {
 	return memBounds{limitMB: max(req.MemMB, req.MemLimitMB), growth: growthOf(req)}
 }
 
+// attemptsHeldMB is what the job of each runtime directory uses, measured as
+// its own runner does.
+func attemptsHeldMB(attempts map[string]ExecRequest) (map[string]int, bool) {
+	held := map[string]int{}
+	for dir, req := range attempts {
+		if job, ok := openJobObject(jobObjectName(req.JobID, req.Attempt)); ok {
+			held[dir] = jobCommitMB(job)
+			_ = windows.CloseHandle(job)
+		}
+	}
+	return held, true
+}
+
 // jobCommitMB is what the processes of job have committed now, in MB: what
 // its limit counts (JobObjectMemoryUsageInformation), or, from a Windows
 // that doesn't say, the memory they hold.

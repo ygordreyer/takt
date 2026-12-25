@@ -78,12 +78,12 @@ type growingJob struct {
 // before what is free, so memory a job held is never missing from both.
 var readMachineMemory = func() machineMemory {
 	m := machineMemory{pressure: memPressureNow()}
-	use, _, ok := nativeJobsUsage()
-	m.measured = ok
 	attempts, _ := nativeAttempts(func(req ExecRequest) bool { return req.Container == nil })
+	use, ok := attemptsHeldMB(attempts)
+	m.measured = ok
 	for dir, req := range attempts {
 		m.jobs = append(m.jobs, growingJob{
-			key: AttemptKey(req.JobID, req.Attempt), promiseMB: req.MemMB, useMB: use[req.JobID], mayGrow: mayGrow(req),
+			key: AttemptKey(req.JobID, req.Attempt), promiseMB: req.MemMB, useMB: use[dir], mayGrow: mayGrow(req),
 			started: modTime(filepath.Join(dir, "pid")), ending: modTime(filepath.Join(dir, endingMark)),
 		})
 	}

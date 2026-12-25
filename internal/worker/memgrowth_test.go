@@ -5,6 +5,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -260,6 +262,47 @@ func TestPressureEndsOneJobAtATime(t *testing.T) {
 	if got := look(); !slices.Equal(got, []string{"a-r0"}) {
 		t.Fatalf("ended %v under pressure that lasts, want a", got)
 	}
+}
+
+// Every job is measured as its own runner measures it: macOS compresses a
+// job's memory once it is short, and its resident size then says little.
+func TestTheMachineReadingCountsCompressedMemory(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS compresses memory")
+	}
+	t.Setenv("HOME", t.TempDir())
+	runner := exec.Command("sh", "-c", "sleep 30 & wait")
+	runner.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := runner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-runner.Process.Pid, syscall.SIGKILL); _ = runner.Wait() })
+	dir := JobRuntimeDir("squeezed", 0)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := json.Marshal(ExecRequest{JobID: "squeezed", MemMB: 300, MemLimitMB: 4000, MemSafetyMB: 500})
+	for name, b := range map[string][]byte{"req.json": req, "pid": []byte(strconv.Itoa(runner.Process.Pid))} {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	was := capProcsMemKB
+	t.Cleanup(func() { capProcsMemKB = was })
+	capProcsMemKB = func(pids []int) map[int]int64 {
+		out := map[int]int64{}
+		for _, p := range pids {
+			out[p] = 900 << 10
+		}
+		return out
+	}
+	for range 50 { // until the runner has started its command
+		if m := readMachineMemory(); m.measured && len(m.jobs) == 1 && m.jobs[0].useMB == 900 && m.jobs[0].mayGrow {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("%+v, want one job of 900 MB, without its runner", readMachineMemory().jobs)
 }
 
 // Two real jobs past their promise on a machine that has room for one: perl

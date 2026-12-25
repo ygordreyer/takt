@@ -135,6 +135,8 @@ func main() {
 			name = args[0]
 		}
 		runStopUsing(stateDir, name, sub == "stop-using")
+	case "fleet":
+		runFleet(stateDir, args)
 	case "machine":
 		runMachineSet(stateDir, args)
 	case "remove":

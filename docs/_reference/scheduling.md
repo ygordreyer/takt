@@ -34,7 +34,7 @@ Takt never stops a running job to make room for a more urgent one. A higher prio
 
 Takt never keeps a machine idle for a job that can't start yet. A large job waits until enough frees up on a machine it fits, and smaller jobs behind it run meanwhile wherever they fit. When room frees up, the queue order decides who gets it, so the large job goes first if it is ahead. A large job that has to start soon should be submitted in a higher class. A job that an asleep machine could take waits for that machine's wake instead, and a request no machine could ever satisfy is clamped (below).
 
-GPU memory is the one thing a waiting job holds. Once a job has waited a minute for it, jobs behind it take none on the machines it waits for, so a stream of small GPU jobs can't keep a bigger one waiting for good. That holds for every job expected to take GPU memory there, whether or not it passed `--gpu-mem`.
+GPU memory is the one thing a waiting job holds (and memory, under the [held memory policy](#memory-by-promise)). Once a job has waited a minute for it, jobs behind it take none on the machines it waits for, so a stream of small GPU jobs can't keep a bigger one waiting for good. That holds for every job expected to take GPU memory there, whether or not it passed `--gpu-mem`.
 
 ## Feasibility filtering
 
@@ -87,6 +87,20 @@ On macOS, Takt samples native jobs' process trees. On Windows, it reads CPU acco
 A macOS or Windows VM holds its whole size, whatever the job in it uses. Containers in WSL 2 also use reservations. A job starts when the sizes reserved on the machine, plus its own, fit the machine's memory (less what Interactive mode keeps), and the memory free right now covers the job plus the headroom above. Each job runs under a hard limit of its size (see [how jobs are bounded](/safety/#how-jobs-are-bounded)).
 
 Learned sizes keep those reservations close to what jobs use.
+
+### Memory by promise
+
+Both ways above lend out memory a job doesn't use yet. That suits a fleet whose jobs have run before. A job nobody has seen run can sit at 2 GB for ten minutes and then take 30. When several of those share a machine, they grow into room that was given away. `takt fleet set --memory-policy held` is for that:
+
+- **Each job is promised its memory when it starts, and keeps the promise until it exits.** It counts at the larger of its promise and what it uses now. A quiet period never lowers a promise, and use above it raises it for good. The coordinator stores promises, so a restart keeps them.
+- **A new job starts only where its own promise fits** in what is free now, less the headroom, less what every running job may still take of its promise. The promises on a machine never add up to more than its memory less the headroom. A Mac says memory that programs hold is available, since it could compress it, so there only what nothing holds counts as free. On Windows, what it can still commit counts too.
+- **The promise is the largest measured peak plus 25%**, from the job's own runs, else from its project's runs of the same family. One run is enough. A job that asks with `--mem` gets at least what it asked.
+- **With no run to go by, the command's text decides.** Linters, small image tools and test runners on one to three files are light and get 4 GB. Everything else gets 32 GB: known heavy programs (game engines, `xcodebuild`, Gradle, compilers, image builds, `pg_restore`), and commands Takt doesn't know. `takt fleet set` changes the three sizes and adds programs to either list.
+- **A job is stopped far above its promise.** A native macOS or Windows job may grow to twice its promise, or 24 GB if that is more, while its machine has memory left. Once it is past its promise and the machine has less than its headroom free, Takt stops it and runs it again once with more. On Linux, in containers and in VMs, jobs keep the limits they have under the other policy.
+- **An older job isn't starved.** Once a job has waited a minute for memory, one machine is kept for it: jobs behind it start there only if it would still fit beside them.
+- **When no machine can give an unknown job its size**, it is promised all the largest one has, so such jobs run there one at a time.
+
+Small jobs go where they leave the most room for unknown ones, so they fill the corners first. History is kept under a finer name than by default: `python3 a.py` apart from `python3 b.py`, and a test runner on a few files apart from the whole suite.
 
 ### CPU
 

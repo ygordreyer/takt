@@ -90,6 +90,10 @@ CREATE TABLE IF NOT EXISTS images (
 	used_at INTEGER NOT NULL,
 	PRIMARY KEY (repo, tag, machine)
 );
+CREATE TABLE IF NOT EXISTS fleet_settings (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS machine_order (
 	name TEXT PRIMARY KEY,
 	pos INTEGER NOT NULL

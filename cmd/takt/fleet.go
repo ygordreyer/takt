@@ -1,0 +1,118 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"strings"
+
+	"takt.now/takt/internal/coord"
+	"takt.now/takt/internal/sched"
+)
+
+// runFleet shows or changes the settings that hold for the whole fleet.
+func runFleet(stateDir string, args []string) {
+	client := coord.NewClient(stateDir)
+	if len(args) == 0 || args[0] != "set" {
+		fs := newFlags("fleet")
+		asJSON := defineJSONFlag(fs)
+		parseFlags("fleet", fs, args)
+		noArgs("fleet", fs.Args())
+		s, err := client.FleetSettings(context.Background())
+		if err != nil {
+			fatal(err)
+		}
+		if *asJSON {
+			printJSON(s)
+			return
+		}
+		printFleet(s)
+		return
+	}
+	fs := newFlags("fleet set")
+	o := defineFleetSetFlags(fs)
+	parseFlags("fleet set", fs, args[1:])
+	noArgs("fleet set", fs.Args())
+	var ch coord.FleetSettingsChange
+	asked := false
+	fs.Visit(func(f *flag.Flag) {
+		asked = true
+		o.memory.change(f.Name, &ch.MemorySettingsChange)
+	})
+	if !asked {
+		fatal(usageErr("fleet set", "say what to change"))
+	}
+	s, err := client.SetFleetSettings(context.Background(), ch)
+	if err != nil {
+		fatal(err)
+	}
+	printFleet(s)
+}
+
+func printFleet(s coord.FleetSettings) {
+	printMemorySettings(s.MemorySettings)
+}
+
+type memorySetOptions struct {
+	policy, unknown, light, heavy, limit, lightFamilies, heavyFamilies *string
+}
+
+func defineMemorySetFlags(fs *flag.FlagSet) memorySetOptions {
+	return memorySetOptions{
+		policy:        fs.String("memory-policy", "", "measured (Takt's own): running jobs count by what they use. held: each is promised its memory until it exits, so one that sits idle and then grows still has its room"),
+		unknown:       fs.String("unknown-mem", "", "Held: what a command nobody has seen run is promised (32G)"),
+		light:         fs.String("light-mem", "", "Held: the same for a light family, such as a linter or a test runner on a few files (4G)"),
+		heavy:         fs.String("heavy-mem", "", "Held: the same for a heavy family, such as a compiler or an image build (32G)"),
+		limit:         fs.String("native-limit", "", "Held: the least memory at which a native macOS or Windows job is stopped, however little it was promised (24G)"),
+		lightFamilies: fs.String("light-families", "", "Held: more programs that are light, comma-separated, such as 'terraform,npm run lint'"),
+		heavyFamilies: fs.String("heavy-families", "", "Held: more programs that are heavy"),
+	}
+}
+
+func (o memorySetOptions) change(flagName string, ch *coord.MemorySettingsChange) {
+	switch flagName {
+	case "memory-policy":
+		ch.MemoryPolicy = o.policy
+	case "unknown-mem":
+		ch.UnknownMem = o.unknown
+	case "light-mem":
+		ch.LightMem = o.light
+	case "heavy-mem":
+		ch.HeavyMem = o.heavy
+	case "native-limit":
+		ch.NativeLimit = o.limit
+	case "light-families":
+		ch.LightFamilies = o.lightFamilies
+	case "heavy-families":
+		ch.HeavyFamilies = o.heavyFamilies
+	}
+}
+
+func printMemorySettings(s coord.MemorySettings) {
+	line := func(name, value, own string) {
+		if value == "" {
+			value = own + " (Takt's own)"
+		}
+		fmt.Printf("%-15s %s\n", name, value)
+	}
+	size := func(mb int) string {
+		if mb <= 0 {
+			return ""
+		}
+		return sched.GB(mb)
+	}
+	line("memory-policy", s.MemoryPolicy, coord.MemoryMeasured)
+	if s.MemoryPolicy != coord.MemoryHeld {
+		return
+	}
+	line("unknown-mem", size(s.UnknownMemMB), sched.GB(coord.DefaultUnknownMemMB))
+	line("light-mem", size(s.LightMemMB), sched.GB(coord.DefaultLightMemMB))
+	line("heavy-mem", size(s.HeavyMemMB), sched.GB(coord.DefaultHeavyMemMB))
+	line("native-limit", size(s.NativeLimitMB), sched.GB(sched.DefaultNativeLimitMB))
+	if len(s.LightFamilies) > 0 {
+		line("light-families", strings.Join(s.LightFamilies, ", "), "")
+	}
+	if len(s.HeavyFamilies) > 0 {
+		line("heavy-families", strings.Join(s.HeavyFamilies, ", "), "")
+	}
+}

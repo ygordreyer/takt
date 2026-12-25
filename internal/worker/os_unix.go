@@ -313,7 +313,7 @@ func plainProcessNote(goos string, memMB int) string {
 // hostJobEnv is the environment a job run on this machine itself starts
 // from, before what it brings.
 func hostJobEnv() []string {
-	env := withoutWrapper(os.Environ())
+	env := jobBaseEnv(os.Environ())
 	// The runner's environment is the service manager's, which may lack the
 	// user's own tool directories; a job here finds what the user's shell does.
 	if home, err := os.UserHomeDir(); err == nil {

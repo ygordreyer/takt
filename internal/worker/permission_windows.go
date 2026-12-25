@@ -9,7 +9,7 @@ const windowsHost = true
 
 // hostJobEnv is the environment a job run on this machine itself starts
 // from, before what it brings.
-func hostJobEnv() []string { return jobEnv(withoutWrapper(os.Environ()), nil) }
+func hostJobEnv() []string { return jobEnv(jobBaseEnv(os.Environ()), nil) }
 
 // runStartJob: a Windows job's process is made suspended, and runs once its
 // runner has the permission (runCappedProcess).

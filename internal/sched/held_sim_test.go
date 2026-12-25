@@ -13,13 +13,14 @@ const gbMB = 1024
 // simJob is a job of the simulation and what it really uses, by how long
 // it has run.
 type simJob struct {
-	job     model.Job
-	firstMB int // what it is promised with no history
-	useMB   func(ran time.Duration) int
-	runs    time.Duration
-	begun   time.Time
-	done    time.Time
-	stopped time.Time // it grew past its promise and found no room
+	job        model.Job
+	firstMB    int // what it is promised with no history
+	useMB      func(ran time.Duration) int
+	runs       time.Duration
+	begun      time.Time
+	done       time.Time
+	promisedMB int       // when it started
+	stopped    time.Time // it grew past its promise and found no room
 }
 
 // fleetSim runs Plan once a second against machines whose free memory is
@@ -110,6 +111,7 @@ func (s *fleetSim) step() {
 		for _, j := range s.jobs {
 			if j.job.ID == a.JobID {
 				j.job.State, j.job.Machine, j.job.StartedAt, j.job.HoldMemMB, j.begun = model.StateRunning, a.Machine, s.now, a.HoldMemMB, s.now
+				j.promisedMB = a.HoldMemMB
 			}
 		}
 	}
@@ -266,27 +268,29 @@ func TestHeldUnknownJobsTakeTurnsOnTheLargestSmallMachine(t *testing.T) {
 	}
 }
 
-// stopWhatFindsNoRoom does what the worker does on macOS and Windows: a job
-// that uses more than its promise is stopped once the machine has nothing
-// left beside the margin and what its other jobs may still take.
+// stopWhatFindsNoRoom does what the worker does on macOS and Windows: once
+// a machine has nothing left beside the margin and what its jobs may still
+// take, the job furthest past what it was promised at its start is stopped,
+// one at each look.
 func (s *fleetSim) stopWhatFindsNoRoom() {
 	for _, m := range s.machines {
 		if !s.held || m.OS == "linux" {
 			continue
 		}
-		free := m.MemTotalMB - s.baseMB[m.Name]
-		var on []*simJob
+		free, over := m.MemTotalMB-s.baseMB[m.Name], 0
+		var next *simJob
 		for _, j := range s.jobs {
-			if j.job.State == model.StateRunning && j.job.Machine == m.Name {
-				on = append(on, j)
-				free -= max(j.job.HoldMemMB, j.useMB(s.now.Sub(j.begun)))
+			if j.job.State != model.StateRunning || j.job.Machine != m.Name {
+				continue
+			}
+			mb := j.useMB(s.now.Sub(j.begun))
+			free -= max(j.promisedMB, mb)
+			if past := mb - j.promisedMB; past > 0 && past >= over {
+				next, over = j, past
 			}
 		}
-		for _, j := range on {
-			if mb := j.useMB(s.now.Sub(j.begun)); mb > j.job.HoldMemMB && free < safetyMemMB(m) {
-				j.job.State, j.stopped = model.StateFailed, s.now
-				free += mb
-			}
+		if next != nil && free < safetyMemMB(m) {
+			next.job.State, next.stopped = model.StateFailed, s.now
 		}
 	}
 }
@@ -359,6 +363,32 @@ func TestUnknownJobGrowsPastASmallPromise(t *testing.T) {
 	}
 	if u.done.IsZero() || u.job.HoldMemMB != 30*gbMB {
 		t.Errorf("done %v, promise %s", !u.done.IsZero(), GB(u.job.HoldMemMB))
+	}
+}
+
+// Jobs that all outgrow what they used before, on one machine: only as many
+// are stopped as the rest need, the one furthest past its promise first.
+func TestOutgrownJobsAreStoppedOneAtATime(t *testing.T) {
+	s := nativeFleet(t, 64)
+	s.history["b"] = model.HistoryStats{Project: "p", Kind: "build", Samples: 5, SizeRuns: 5, PassCount: 5, PeakMemMB: 3 * gbMB, P95MemMB: 3 * gbMB, P50MemMB: 3 * gbMB, P95AvgCores: 0.5}
+	var jobs []*simJob
+	for i := range 4 {
+		jobs = append(jobs, s.submit(fmt.Sprintf("b%d", i), "build", 4*gbMB, 5*time.Minute, growing(time.Minute+time.Duration(i)*time.Second, 18*gbMB)))
+	}
+	for range 10 * 60 {
+		s.step()
+	}
+	var stopped []string
+	for _, j := range jobs {
+		if !j.stopped.IsZero() {
+			stopped = append(stopped, j.job.ID)
+		} else if j.done.IsZero() {
+			t.Errorf("%s never ended", j.job.ID)
+		}
+	}
+	t.Logf("4 jobs that outgrow their size: stopped %v", stopped)
+	if len(stopped) != 1 || stopped[0] != "b0" {
+		t.Errorf("stopped %v, want only b0, the one furthest past its promise", stopped)
 	}
 }
 

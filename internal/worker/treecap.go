@@ -124,23 +124,25 @@ func jobTree(procs []procEntry, root int) []int {
 // treeCap watches the memory of a job's processes and stops them all when
 // it reaches the job's cap.
 type treeCap struct {
-	root  int
-	memMB int
-	out   io.Writer
-	kill  func(root int, pids []int) // stops them; tests replace it
-	done  chan struct{}
-	wg    sync.WaitGroup
+	growth memGrowth
+	root   int
+	memMB  int
+	out    io.Writer
+	kill   func(root int, pids []int) // stops them; tests replace it
+	done   chan struct{}
+	wg     sync.WaitGroup
 
 	mu         sync.Mutex
 	peakMB     int
 	killed     int
+	outOfRoom  int  // what the job used when it was stopped for the machine's sake
 	containers bool // a container client ran among its processes (containerclients.go)
 }
 
 // watchTreeCap watches the job whose first process is root, capped at
 // memMB (0: no cap, only its peak is kept), until stop.
-func watchTreeCap(root, memMB int, out io.Writer) *treeCap {
-	t := &treeCap{root: root, memMB: memMB, out: out, kill: killTree, done: make(chan struct{})}
+func watchTreeCap(root, memMB int, out io.Writer, growth memGrowth) *treeCap {
+	t := &treeCap{growth: growth, root: root, memMB: memMB, out: out, kill: killTree, done: make(chan struct{})}
 	t.wg.Add(1)
 	go func() {
 		defer t.wg.Done()
@@ -185,14 +187,22 @@ func (t *treeCap) sample() bool {
 		t.containers = true
 		t.mu.Unlock()
 	}
+	freeMB, noRoom := 0, false
 	if t.memMB <= 0 || mb < t.memMB {
-		return false
+		if freeMB, noRoom = t.growth.outOfRoom(mb); !noRoom {
+			return false
+		}
 	}
 	t.kill(t.root, pids)
 	t.mu.Lock()
 	t.killed = len(pids)
+	if noRoom {
+		t.outOfRoom = mb
+	}
 	t.mu.Unlock()
-	if t.out != nil {
+	if noRoom {
+		t.growth.say(t.out, mb, freeMB)
+	} else if t.out != nil {
 		fmt.Fprintf(t.out, "\ntakt: this job's processes used %s, its whole %s memory cap: Takt stopped them\n", gbText(mb), formatMemCap(t.memMB))
 	}
 	return true

@@ -55,7 +55,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 		cmd := exec.Command(req.sandboxHelper)
 		cmd.Dir = filepath.Dir(req.sandboxHelper)
 		cmd.Stdin = bytes.NewReader(req.sandboxInput(root))
-		res := runCappedProcess(ctx, jobObjectName(req.JobID, req.Attempt), cmd, req.MemMB, req.Interactive, out)
+		res := runCappedProcess(ctx, jobObjectName(req.JobID, req.Attempt), cmd, memBoundsOf(req), req.Interactive, out)
 		res.CheckoutSec, res.RunSec = checkoutSec, time.Since(runStart).Seconds()
 		return res
 	}
@@ -63,7 +63,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 	if req.PrepareCmd != "" {
 		// Prepare runs first, as cmd.exe runs it; the job runs only if it passes.
 		fmt.Fprintf(out, "takt: preparing: %s\n", req.PrepareCmd)
-		pres := runCapped(ctx, jobObjectName(req.JobID, req.Attempt)+"-prepare", winCommandLine(req.PrepareCmd), dir, req.Env, req.MemMB, req.Interactive, out)
+		pres := runCapped(ctx, jobObjectName(req.JobID, req.Attempt)+"-prepare", winCommandLine(req.PrepareCmd), dir, req.Env, memBoundsOf(req), req.Interactive, out)
 		if pres.ExitCode != 0 || pres.InfraError != "" {
 			if pres.InfraError == "" && pres.FailReason == "" {
 				fmt.Fprintln(out, prepareFailedLine(pres.ExitCode))
@@ -74,7 +74,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 		prepSec = time.Since(runStart).Seconds()
 	}
 	cmdStart := time.Now()
-	res := runCapped(ctx, jobObjectName(req.JobID, req.Attempt), winCommandLine(req.Command), dir, req.Env, req.MemMB, req.Interactive, out)
+	res := runCapped(ctx, jobObjectName(req.JobID, req.Attempt), winCommandLine(req.Command), dir, req.Env, memBoundsOf(req), req.Interactive, out)
 	res.CheckoutSec, res.PrepareSec, res.RunSec = checkoutSec, prepSec, time.Since(cmdStart).Seconds()
 	return res
 }
@@ -91,15 +91,16 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 // aborts with STATUS_STACK_BUFFER_OVERRUN); so the job is stopped the
 // moment it reaches the cap, as on Linux, and the coordinator runs it
 // again with more.
-func runCapped(ctx context.Context, name, cmdline, dir string, env []string, memMB int, interactive bool, out io.Writer) ExecResult {
+func runCapped(ctx context.Context, name, cmdline, dir string, env []string, mem memBounds, interactive bool, out io.Writer) ExecResult {
 	cmd := exec.Command("cmd.exe")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: cmdExeLine(cmdline)}
 	cmd.Dir = dir
 	cmd.Env = jobEnv(os.Environ(), env)
-	return runCappedProcess(ctx, name, cmd, memMB, interactive, out)
+	return runCappedProcess(ctx, name, cmd, mem, interactive, out)
 }
 
-func runCappedProcess(ctx context.Context, name string, cmd *exec.Cmd, memMB int, interactive bool, out io.Writer) ExecResult {
+func runCappedProcess(ctx context.Context, name string, cmd *exec.Cmd, mem memBounds, interactive bool, out io.Writer) ExecResult {
+	memMB := mem.limitMB
 	jobName, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return ExecResult{ExitCode: 1, InfraError: "job object: " + err.Error()}
@@ -155,9 +156,17 @@ func runCappedProcess(ctx context.Context, name string, cmd *exec.Cmd, memMB int
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var waitErr error
-	hit := false
+	hit, noRoom := false, 0
+	stopWatch := make(chan struct{})
+	grown := watchGrowth(mem.growth, func() int { return jobCommitMB(job) }, stopWatch)
+	defer close(stopWatch)
 	select {
 	case waitErr = <-done:
+	case g := <-grown:
+		noRoom = g.usedMB
+		mem.growth.say(w, g.usedMB, g.freeMB)
+		_ = windows.TerminateJobObject(job, 1)
+		waitErr = <-done
 	case <-capHit:
 		hit = true
 		_ = windows.TerminateJobObject(job, 1)
@@ -176,6 +185,10 @@ func runCappedProcess(ctx context.Context, name string, cmd *exec.Cmd, memMB int
 		res.ExitCode = ee.ExitCode()
 	} else if waitErr != nil {
 		res.ExitCode, res.InfraError = 1, waitErr.Error()
+	}
+	if noRoom > 0 {
+		res.OOMKills = 1
+		return noRoomResult(res, noRoom)
 	}
 	if hit {
 		// Reported as a kill at the cap, as on Linux: the job is stopped,

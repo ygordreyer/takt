@@ -962,6 +962,7 @@ type Job struct {
 	Canary       string         `json:"canary,omitempty"`        // run with this staged takt build (deploy canary)
 	NoCache      bool           `json:"no_cache,omitempty"`      // run afresh: attach to no identical job, and run a failed Windows setup again
 	Labels       []string       `json:"labels,omitempty"`        // what it is (labels.go): only machines that accept them all get it
+	InsideJobs   []string       `json:"inside_jobs,omitempty"`   // the jobs its takt run was started in, whose labels it gets (coord/labels.go)
 	Seats        map[string]int `json:"seats,omitempty"`         // the seats it holds while anything of it runs (seats.go)
 	Rerun        string         `json:"rerun,omitempty"`         // always, before-start or never (rerun.go); "" is always
 	Launch       *Launch        `json:"launch,omitempty"`        // its launch permission, for a policy other than always

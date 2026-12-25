@@ -1215,7 +1215,7 @@ func (c *Coordinator) serveCanaryBinary(w http.ResponseWriter, r *http.Request) 
 
 // fetchCanary puts the staged build on the machine a canary job runs on.
 func (c *Coordinator) fetchCanary(ctx context.Context, m model.Machine, version string, labels []string) error {
-	return c.hub.Call(ctx, m.Name, append([]string{"fetch-canary", version}, worker.LabelsArg(labels)...), nil, nil, nil)
+	return c.hub.Call(ctx, m.Name, c.jobLabels(m, labels).call("fetch-canary", version), nil, nil, nil)
 }
 
 // legacyLocal is what the coordinator called its own machine when it ran

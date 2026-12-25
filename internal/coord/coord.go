@@ -757,6 +757,9 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	if j.Labels, err = model.ParseLabels(j.Labels...); err != nil {
 		return j, err
 	}
+	if err := c.inheritLabels(&j, machines); err != nil {
+		return j, err
+	}
 	if machines, err = refuseByLabels(machines, j); err != nil {
 		return j, err
 	}

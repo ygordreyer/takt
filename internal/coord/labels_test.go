@@ -17,7 +17,7 @@ func labelFleet(t *testing.T) *Coordinator {
 	}
 	t.Cleanup(func() { c.Close() })
 	for _, name := range []string{"open", "home"} {
-		m := model.Machine{Name: name, OS: "linux", Arch: "amd64", Cores: 8, MemTotalMB: 16384, MemAvailMB: 16384, Online: true,
+		m := model.Machine{Name: name, OS: "linux", Arch: "amd64", Cores: 8, MemTotalMB: 16384, MemAvailMB: 16384, Online: true, ChecksLabels: true,
 			Features: []string{"linux", "amd64", "on:" + name}}
 		if err := c.store.UpsertMachine(m); err != nil {
 			t.Fatal(err)

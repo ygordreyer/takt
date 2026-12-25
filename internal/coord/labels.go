@@ -44,6 +44,26 @@ func refuseByLabels(machines []model.Machine, j model.Job) ([]model.Machine, err
 	return takes, nil
 }
 
+// inheritLabels adds the labels of the jobs j was submitted inside. The
+// client names those jobs and this looks their labels up, so a script in a
+// job can't lose them.
+func (c *Coordinator) inheritLabels(j *model.Job, machines []model.Machine) error {
+	labels := j.Labels
+	for _, id := range j.InsideJobs {
+		outer, ok, err := c.store.GetJob(id)
+		if err != nil {
+			return err
+		}
+		if !ok && slices.ContainsFunc(machines, func(m model.Machine) bool { return len(m.AcceptLabels) > 0 }) {
+			return fmt.Errorf("this runs inside job %s, which this coordinator doesn't know, so its labels can't be told and no machine may get it", id)
+		}
+		labels = append(labels[:len(labels):len(labels)], outer.Labels...)
+	}
+	var err error
+	j.Labels, err = model.ParseLabels(labels...)
+	return err
+}
+
 // admitted checks, right before something of j goes to m, that m accepts
 // it: its list may have changed since the job was placed.
 func (c *Coordinator) admitted(m model.Machine, j model.Job) error {

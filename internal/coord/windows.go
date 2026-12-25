@@ -242,7 +242,7 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 	}
 	body, _ := json.Marshal(spec)
 	var started worker.WinVMStarted
-	err = c.hub.Call(ctx, host.Name, append([]string{"windows-vm", "start"}, worker.LabelsArg(j.Labels)...), bytes.NewReader(body), logFile, &started)
+	err = c.hub.Call(ctx, host.Name, c.jobLabels(host, j.Labels).call("windows-vm", "start"), bytes.NewReader(body), logFile, &started)
 	if err != nil && strings.Contains(err.Error(), "refused") {
 		c.tokens.drop(name)
 		if budget > 0 {

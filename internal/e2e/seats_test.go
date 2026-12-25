@@ -32,6 +32,9 @@ func (f *fleet) noOverlap(when string) {
 	runs := f.runs()
 	seen := map[string]bool{}
 	for _, r := range runs {
+		if r == "wrapped" {
+			continue
+		}
 		if seen[r] {
 			f.t.Fatalf("%s: two runs held the one seat at once: %v", when, runs)
 		}

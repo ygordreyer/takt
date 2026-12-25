@@ -47,11 +47,15 @@ func LabelsRefused(accept, labels []string) string {
 	return ""
 }
 
-// RefusesLabels says why m takes no job labelled labels, or "". A job's own
-// VM runs that job only, and its host took it.
+// RefusesLabels says why m takes no job labelled labels, or "". One with a
+// list whose worker can't check it takes no job at all. A job's own VM runs
+// that job only, and its host took it.
 func (m Machine) RefusesLabels(labels []string) string {
 	if m.EphemeralJob != "" {
 		return ""
+	}
+	if len(m.AcceptLabels) > 0 && !m.ChecksLabels {
+		return "accepts only jobs labelled " + strings.Join(m.AcceptLabels, ", ") + ", and its Takt is too old to check that itself; update it there"
 	}
 	return LabelsRefused(m.AcceptLabels, labels)
 }

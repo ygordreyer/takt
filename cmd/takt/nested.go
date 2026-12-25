@@ -29,7 +29,7 @@ func insideJob() string {
 // the outer job may lack, so it can run there: no feature (darwin,
 // windows, cuda, browser: the outer job may be a Linux container), no GPU
 // memory, no --with repositories or --artifact to ship and copy back, no
-// --here, no --machine, no --forward, no --detach. Anything else submits a job of its
+// --here, no --machine, no --forward, no label or seat, no --detach. Anything else submits a job of its
 // own, as outside a job.
 func runsInOuterJob(j model.Job, block bool) bool {
 	return block && j.Isolation == "" && !j.Here && j.PinMachine == "" && len(j.Needs.Features) == 0 && j.Needs.GPUMemMB == 0 &&

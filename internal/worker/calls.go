@@ -237,18 +237,7 @@ func Calls(name string) map[string]link.Command {
 			return nil, setAcceptLabels(args)
 		},
 	}
-	// Every call that brings something of a job here.
-	for _, call := range []string{"start", "mirror-haves", "receive-bundle", "receive-snapshot", "fetch-canary"} {
-		calls[call] = labelled(calls[call])
-	}
-	startVM := labelled(calls["windows-vm"])
-	stopVM := calls["windows-vm"]
-	calls["windows-vm"] = func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
-		if len(args) > 0 && args[0] == "stop" {
-			return stopVM(ctx, args, in, out)
-		}
-		return startVM(ctx, args, in, out)
-	}
+	checkLabels(calls)
 	return calls
 }
 

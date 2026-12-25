@@ -474,6 +474,7 @@ func (c *Client) Submit(ctx context.Context, j model.Job) (model.Job, error) {
 	if j.ID == "" {
 		j.ID = newJobID()
 	}
+	j.InsideJobs = worker.InsideJobs()
 	req := SubmitRequest{
 		Job:           j,
 		SealedSecrets: j.SealedSecrets,

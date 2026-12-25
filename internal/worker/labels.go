@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"takt.now/takt/internal/link"
@@ -74,32 +75,42 @@ func LabelsRefused(labels []string) string {
 	return model.LabelsRefused(accept, labels)
 }
 
-const labelsArg = "--labels="
+// labelledCall names the call that carries another one for a job, after the
+// job's labels. A worker from before labels doesn't know it, so nothing of a
+// job reaches one that can't check, whatever it said when it was last asked.
+const labelledCall = "labelled"
 
-// LabelsArg is how a call names the labels of the job it is for, as its
-// last argument. A job without labels has none.
-func LabelsArg(labels []string) []string {
-	if len(labels) == 0 {
-		return nil
-	}
-	return []string{labelsArg + strings.Join(labels, ",")}
+// LabelledCall is call, made for a job with labels.
+func LabelledCall(labels []string, call ...string) []string {
+	return append([]string{labelledCall, strings.Join(labels, ",")}, call...)
 }
 
-// labelled wraps a call that brings something of a job here: it is refused
-// before it reads its input when this machine doesn't accept that job.
-func labelled(run link.Command) link.Command {
-	return func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
-		var labels []string
-		if n := len(args); n > 0 && strings.HasPrefix(args[n-1], labelsArg) {
-			var err error
-			if labels, err = model.ParseLabels(strings.TrimPrefix(args[n-1], labelsArg)); err != nil {
-				return nil, err
+type labelsKey struct{}
+
+// checkLabels makes each call that brings something of a job here refuse one
+// this machine doesn't accept before it reads its input. Such a call made
+// without labels is one for a job without any.
+func checkLabels(calls map[string]link.Command) {
+	carried := []string{"start", "mirror-haves", "receive-bundle", "receive-snapshot", "fetch-canary", "windows-vm"}
+	for _, name := range carried {
+		run := calls[name]
+		calls[name] = func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+			labels, _ := ctx.Value(labelsKey{}).([]string)
+			stops := name == "windows-vm" && len(args) > 0 && args[0] == "stop"
+			if why := LabelsRefused(labels); why != "" && !stops {
+				return nil, errors.New("this machine " + why)
 			}
-			args = args[:n-1]
+			return run(ctx, args, in, out)
 		}
-		if why := LabelsRefused(labels); why != "" {
-			return nil, errors.New("this machine " + why)
+	}
+	calls[labelledCall] = func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+		if len(args) < 2 || !slices.Contains(carried, args[1]) || calls[args[1]] == nil {
+			return nil, errArgs
 		}
-		return run(ctx, args, in, out)
+		labels, err := model.ParseLabels(args[0])
+		if err != nil {
+			return nil, err
+		}
+		return calls[args[1]](context.WithValue(ctx, labelsKey{}, labels), args[2:], in, out)
 	}
 }

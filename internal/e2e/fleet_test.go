@@ -91,9 +91,16 @@ func runCoordinator(addr string) {
 type machine struct {
 	name, home string
 	cmd        *exec.Cmd
+	env        []string // more of its worker's environment
+	bin        string   // another takt than the one under test
+	standalone string   // the folder of a standalone worker
+	join       []string // its first run's flags, until used
 }
 
 func (m *machine) jobsDir() string {
+	if m.standalone != "" {
+		return filepath.Join(m.standalone, "cache", "jobs")
+	}
 	if runtime.GOOS == "darwin" {
 		return filepath.Join(m.home, "Library", "Caches", "takt", "jobs")
 	}
@@ -220,13 +227,23 @@ var (
 
 func (f *fleet) addMachine(name string) {
 	f.t.Helper()
+	f.addWorker(&machine{name: name})
+}
+
+func (f *fleet) addWorker(m *machine) {
+	f.t.Helper()
+	name := m.name
 	line, _, err := f.client.JoinCommand(context.Background(), coord.JoinOptions{})
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	m := &machine{name: name, home: filepath.Join(f.dir, name)}
+	m.home = filepath.Join(f.dir, name)
 	f.machines[name] = m
 	cfg := link.WorkerConfig{URL: "https://" + f.linkAddr, Token: tokenRe.FindString(line.Sh), Pin: pinRe.FindString(line.Sh), Name: name}
+	if m.standalone != "" {
+		m.env = append(m.env, "TAKT_STANDALONE_DIR="+m.standalone)
+		m.join = []string{"--url", cfg.URL, "--pin", cfg.Pin, "--token", cfg.Token, "--name", name}
+	}
 	raw, _ := json.Marshal(cfg)
 	if err := os.MkdirAll(filepath.Dir(m.config()), 0o700); err != nil {
 		f.t.Fatal(err)
@@ -241,6 +258,9 @@ func (f *fleet) addMachine(name string) {
 }
 
 func (m *machine) config() string {
+	if m.standalone != "" {
+		return filepath.Join(m.standalone, "config", "worker.json")
+	}
 	if runtime.GOOS == "darwin" {
 		return filepath.Join(m.home, "Library", "Application Support", "takt", "worker.json")
 	}
@@ -250,10 +270,23 @@ func (m *machine) config() string {
 func (f *fleet) startWorker(name string) {
 	f.t.Helper()
 	m := f.machines[name]
-	m.cmd = exec.Command(taktBin, "worker", "serve")
-	m.cmd.Env = f.env(name)
+	m.cmd = f.workerCmd(m)
 	f.start(m.cmd)
 	f.untilOnline(name)
+}
+
+func (f *fleet) workerCmd(m *machine) *exec.Cmd {
+	bin, args := taktBin, []string{"worker", "serve"}
+	if m.bin != "" {
+		bin = m.bin
+	}
+	if m.standalone != "" {
+		args = append([]string{"worker", "standalone", "--dir", m.standalone}, m.join...)
+		m.join = nil
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Env = f.env(m.name, m.env...)
+	return cmd
 }
 
 func (f *fleet) untilOnline(name string) {
@@ -430,8 +463,7 @@ func trim(s string) string { return strings.TrimSpace(s) }
 // waiting for it, for a test that goes on breaking things.
 func (f *fleet) restartWorker(name string) {
 	m := f.machines[name]
-	m.cmd = exec.Command(taktBin, "worker", "serve")
-	m.cmd.Env = f.env(name)
+	m.cmd = f.workerCmd(m)
 	m.cmd.Stdout, m.cmd.Stderr = f.log, f.log
 	_ = m.cmd.Start()
 }

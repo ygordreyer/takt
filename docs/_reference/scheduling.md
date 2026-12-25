@@ -55,7 +55,9 @@ A label says what a job is, for a fleet where not every machine may see everythi
 
 `takt machine set home-server --accept-labels personal` makes that machine take only jobs whose every label is in its list. A job without a label is refused there too, since nobody said what it is. A machine without a list takes every job, as before, and an empty value clears the list. Jobs running there when the list changes finish.
 
-A machine gets nothing of a job it doesn't accept: no commits, no command, no log. The coordinator checks before it asks the machine anything, and again right before it sends the job. The worker keeps the list too, on disk, and refuses such a call before reading any of it. `takt status`, `takt logs` and `takt wait` on that machine don't show those jobs either, unless they were submitted there. The coordinator's own machine holds every job's files and log, whatever its list says. A list belongs on the other machines.
+A machine gets nothing of a job it doesn't accept: no commits, no command, no log. The coordinator checks before it asks the machine anything, and again right before it sends the job. The worker keeps the list too, on disk, and refuses such a call before reading any of it. A machine with a list whose Takt is too old to check it gets no job at all until it is updated. `takt status`, `takt logs` and `takt wait` on that machine don't show those jobs either, unless they were submitted there. The coordinator's own machine holds every job's files and log, whatever its list says. A list belongs on the other machines.
+
+A `takt run` inside a job, whatever it asks for, gets the labels of the job it runs in on top of its own. Takt finds that job by the processes above it as well as by `TAKT_JOB_ID`, so a script that clears its environment changes nothing. On a Mac, a process that left its job's process tree and cleared its environment too isn't recognised.
 
 A job no machine accepts is refused at submit. A list is changed only from a trusted machine. When a machine joins a coordinator that doesn't know its list, its worker's list stands.
 

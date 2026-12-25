@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"slices"
 	"strconv"
 	"time"
 
@@ -18,9 +17,9 @@ import (
 // link its worker dialed in on. A machine that isn't connected answers
 // every call with link.ErrNotConnected.
 type remote struct {
-	hub    *link.Hub
-	name   string
-	labels []string // of the job the calls are for (remoteForJob)
+	hub  *link.Hub
+	name string
+	job  *jobLabels // of the job the calls are for (remoteForJob)
 }
 
 func (c *Coordinator) remoteFor(m model.Machine) remote {
@@ -30,7 +29,28 @@ func (c *Coordinator) remoteFor(m model.Machine) remote {
 // remoteForJob is remoteFor for calls that bring something of j to m: the
 // worker checks j's labels on each.
 func (c *Coordinator) remoteForJob(m model.Machine, j model.Job) remote {
-	return remote{hub: c.hub, name: m.Name, labels: j.Labels}
+	return remote{hub: c.hub, name: m.Name, job: c.jobLabels(m, j.Labels)}
+}
+
+// jobLabels are a job's labels for a machine that checks them, or must.
+type jobLabels struct{ labels []string }
+
+func (c *Coordinator) jobLabels(m model.Machine, labels []string) *jobLabels {
+	if cur, ok, _ := c.store.GetMachine(m.Name); ok {
+		m = cur
+	}
+	if !m.ChecksLabels && len(m.AcceptLabels) == 0 {
+		return nil // a worker from before labels, which takes every job
+	}
+	return &jobLabels{labels}
+}
+
+// call is a call that brings something of the job.
+func (l *jobLabels) call(args ...string) []string {
+	if l == nil {
+		return args
+	}
+	return worker.LabelledCall(l.labels, args...)
 }
 
 // Probe reads the machine's specs and live numbers; fresh detects its power
@@ -49,7 +69,7 @@ func (r remote) Probe(ctx context.Context, fresh bool) (model.Machine, error) {
 
 func (r remote) StartDetachedJob(ctx context.Context, req worker.ExecRequest) error {
 	body, _ := json.Marshal(req)
-	return r.hub.Call(ctx, r.name, append([]string{"start"}, worker.LabelsArg(r.labels)...), bytes.NewReader(body), nil, nil)
+	return r.hub.Call(ctx, r.name, r.job.call("start"), bytes.NewReader(body), nil, nil)
 }
 
 // AttachJob streams an attempt's log from offset to out until it ends, and
@@ -84,21 +104,21 @@ func (r remote) ReapJobs(ctx context.Context, keep []string, grace time.Duration
 
 // ReceiveBundle fetches a snapshot bundle into the worker's mirror of repoID.
 func (r remote) ReceiveBundle(ctx context.Context, repoID string, bundle io.Reader) error {
-	return r.hub.Call(ctx, r.name, append([]string{"receive-bundle", repoID}, worker.LabelsArg(r.labels)...), bundle, nil, nil)
+	return r.hub.Call(ctx, r.name, r.job.call("receive-bundle", repoID), bundle, nil, nil)
 }
 
 // MirrorHaves lists the newest snapshots the worker's mirror of repoID has.
 // A worker from before the call refuses it.
 func (r remote) MirrorHaves(ctx context.Context, repoID string) ([]string, error) {
 	var haves []string
-	err := r.hub.Call(ctx, r.name, append([]string{"mirror-haves", repoID}, worker.LabelsArg(r.labels)...), nil, nil, &haves)
+	err := r.hub.Call(ctx, r.name, r.job.call("mirror-haves", repoID), nil, nil, &haves)
 	return haves, err
 }
 
 // ReceiveSnapshot fetches bundle (which may be empty) into the worker's
 // mirror of repoID and points each ref=sha of refs at its commit.
 func (r remote) ReceiveSnapshot(ctx context.Context, repoID string, refs []string, bundle io.Reader) error {
-	return r.hub.Call(ctx, r.name, slices.Concat([]string{"receive-snapshot", repoID}, refs, worker.LabelsArg(r.labels)), bundle, nil, nil)
+	return r.hub.Call(ctx, r.name, r.job.call(append([]string{"receive-snapshot", repoID}, refs...)...), bundle, nil, nil)
 }
 
 // CollectArtifacts returns a gzipped tar of the files matching patterns in

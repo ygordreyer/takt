@@ -32,7 +32,10 @@ func TestTheWorkerReadsNothingOfAJobItRefuses(t *testing.T) {
 		} {
 			for _, labels := range [][]string{nil, {"personal"}, {"personal", "work"}} {
 				var in countingReader
-				_, err := calls[args[0]](ctx, append(args[1:len(args):len(args)], LabelsArg(labels)...), &in, io.Discard)
+				_, err := calls["labelled"](ctx, LabelledCall(labels, args...)[1:], &in, io.Discard)
+				if labels == nil {
+					_, err = calls[args[0]](ctx, args[1:], &in, io.Discard)
+				}
 				if err == nil || !strings.Contains(err.Error(), "accept") {
 					t.Errorf("%s: %s, labelled %v: %v", when, args[0], labels, err)
 				}
@@ -44,7 +47,7 @@ func TestTheWorkerReadsNothingOfAJobItRefuses(t *testing.T) {
 	}
 	refused("with a list")
 	in := &countingReader{}
-	if _, err := calls["start"](ctx, LabelsArg([]string{"work"}), in, io.Discard); in.n == 0 {
+	if _, err := calls["labelled"](ctx, LabelledCall([]string{"work"}, "start")[1:], in, io.Discard); in.n == 0 {
 		t.Errorf("an accepted job wasn't read: %v", err)
 	}
 	if err := os.WriteFile(acceptLabelsPath(), []byte("{"), 0o600); err != nil {

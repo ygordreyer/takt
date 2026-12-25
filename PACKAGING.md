@@ -16,6 +16,14 @@ The workflow then:
 5. publishes the GitHub release: the archives (`takt_<version>_<os>_<arch>.tar.gz`, `.zip` for Windows, from `script/release-archive`), the MSIs, `checksums.txt` and its signature `checksums.txt.sig` (Release key, below), with the notes as its description;
 6. runs [`.github/workflows/packaging.yml`](.github/workflows/packaging.yml) on the run's own archives: native-packages builds the DEB, RPM, Arch and Alpine packages, attaches them, publishes the DEB, RPM and Arch packages to the signed apt, dnf and pacman repositories at `https://pkgs.plenty.is` (Package repositories, below), and pushes the AUR (`takt-bin`) and Homebrew (`crmne/homebrew-tap`) recipes from `packaging/arch/` and `packaging/homebrew/`. Its `nix` job then commits the flake's release data, `nix/release.json`, to `main` (Nix flake, below). Each destination publishes only when its repository variable is `true`: `PUBLISH_HOSTED`, `PUBLISH_AUR`, `PUBLISH_HOMEBREW`, `PUBLISH_NIX`.
 
+## A build of your own
+
+`script/release-private <dir>` builds the commit you have checked out for a fleet you run from your own fork, and publishes nothing: `takt` for `darwin/arm64`, `windows/amd64` and `linux/amd64` (name other targets after the directory), and `checksums.txt`. Check a copy with `shasum -a 256 -c checksums.txt` in that directory.
+
+The version is the last tag and the commit, such as `0.4.1-beta.2+g8b2d1cf0a1b2`. It isn't a release, so no machine looks for it on GitHub. A coordinator still hands its own build to workers that run another one: set `TAKT_NO_SELF_UPDATE=1` on every machine to install each build yourself. Building the same commit with the same Go gives the same files.
+
+The Linux and Windows programs link nothing dynamically but Windows' own libraries. macOS has no static programs: that one links the system's libraries only. None is signed or notarized, and none holds the MXC helpers.
+
 ## Bundled MXC
 
 The **MXC packages** workflow checks unsigned builds without publishing on a manual run or a change to the adapter on main. The release workflow reuses it and runs `script/release-mxc` for each OS and architecture

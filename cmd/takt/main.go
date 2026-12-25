@@ -135,6 +135,8 @@ func main() {
 			name = args[0]
 		}
 		runStopUsing(stateDir, name, sub == "stop-using")
+	case "fleet":
+		runFleet(stateDir, args)
 	case "machine":
 		runMachineSet(stateDir, args)
 	case "remove":
@@ -805,6 +807,10 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	if block && (*o.asJSON || *o.quiet) {
 		fatal(usageErr(sub, "--json and -q go with --detach"))
 	}
+	rerun, err := model.ParseRerun(*o.rerun)
+	if err != nil {
+		fatal(usageErr(sub, "--"+err.Error()))
+	}
 	memMB := 0
 	if *mem != "" {
 		var ok bool
@@ -861,6 +867,7 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	project := coord.ProjectOf(*cwd)
 	jobReq := model.Job{
 		Isolation:    *o.isolation,
+		Rerun:        rerun,
 		Command:      commandStr,
 		WorkDir:      *cwd,
 		Env:          resolvedEnv,
@@ -1215,6 +1222,8 @@ func jobOutcome(j model.Job) string {
 	switch {
 	case j.State == model.StateDone:
 		return "passed"
+	case j.State == model.StateInterrupted:
+		return "interrupted"
 	case j.WasteCause == "timeout":
 		return "timeout"
 	case j.State == model.StateCancelled || j.WasteCause == "cancelled" || j.WasteCause == "superseded" || j.WasteCause == "fail_fast":

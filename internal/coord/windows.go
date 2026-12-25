@@ -234,6 +234,12 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 	if host.Coordinator {
 		spec.BinaryPath = binary // its worker reads the build this coordinator serves
 	}
+	// The project's setup is its first process, and only the start's answer
+	// tells of it.
+	if spec.Setup != "" && !c.grantLaunch(&j, host, host.Name, true) {
+		cleanup()
+		return true
+	}
 	body, _ := json.Marshal(spec)
 	var started worker.WinVMStarted
 	err = c.hub.Call(ctx, host.Name, []string{"windows-vm", "start"}, bytes.NewReader(body), logFile, &started)
@@ -308,10 +314,14 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 			return true
 		}
 	}
+	if !c.grantLaunch(&j, host, name, false) {
+		return true
+	}
 	if err := c.remoteFor(vm).StartDetachedJob(ctx, req); err != nil {
 		c.handleInfraFailure(j, host, "start on the Windows VM: "+err.Error(), 0)
 		return true
 	}
+	c.launchTaken(&j)
 	c.tokens.markStarted(name)
 	_ = logFile.Close()
 	c.attachAndFinish(j, vm, 0, capMem)
@@ -344,6 +354,10 @@ func (c *Coordinator) workerRestarted(host model.Machine) bool {
 // image): a new attempt, with no failure counted against the host and no
 // retry used, so the host may take it again.
 func (c *Coordinator) backToQueueAfterRestart(j model.Job, host model.Machine, logFile *os.File) {
+	if ok, proof := c.mayRunAgain(&j, 0); !ok {
+		c.interrupt(j, host, machineLabelFor(host)+"'s worker restarted while starting this job's VM", proof, 0)
+		return
+	}
 	c.mu.Lock()
 	cur, ok, _ := c.store.GetJob(j.ID)
 	if !ok || cur.State != model.StateRunning || cur.Attempt() != j.Attempt() {
@@ -530,6 +544,13 @@ func (c *Coordinator) reattachWindowsVM(j model.Job, capMem int) {
 // up again. Its VM goes, and j goes back to the queue on a new attempt
 // with no retry counted, as when its machine is stopped.
 func (c *Coordinator) lostWindowsVMAttempt(j model.Job) {
+	if ok, proof := c.mayRunAgain(&j, 0); !ok {
+		if h, found, _ := c.store.GetMachine(j.Machine); found && !c.isStopping() {
+			c.interrupt(j, h, "the coordinator restarted and couldn't pick this job up again in its Windows VM", proof, 0)
+			c.endWindowsVM(winVMMachine(j), j.Machine, j.ID, j.Attempt())
+		}
+		return
+	}
 	c.endWindowsVM(winVMMachine(j), j.Machine, j.ID, j.Attempt())
 	c.mu.Lock()
 	cur, ok, _ := c.store.GetJob(j.ID)

@@ -162,6 +162,7 @@ func submitJob(ctx context.Context, client *coord.Client, in SubmitInput, reques
 	project := coord.ProjectOf(in.WorkDir)
 	job := model.Job{
 		Isolation:   in.Isolation,
+		Rerun:       in.Rerun,
 		Command:     in.Command,
 		WorkDir:     in.WorkDir,
 		Env:         in.Env,

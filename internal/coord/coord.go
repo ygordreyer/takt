@@ -120,30 +120,32 @@ type Coordinator struct {
 	connectedAt         map[string]time.Time            // when a machine's worker last dialed in
 	sawFresh            map[string]bool                 // a scheduling pass ran with the probe from after it dialed in
 	cancels             map[string]context.CancelFunc
-	runDone             map[string]chan struct{}                            // job attempt -> closed when the goroutine running it returns
-	requeueing          map[string]string                                   // job -> why it waits: its stopped machine is still ending its last run
-	shedAt              map[string]time.Time                                // machine -> when Takt last sent a job back from it to free memory
-	stopFn              func(m model.Machine, jobID string)                 // tests replace stopping a job on a worker
-	stopWinVMFn         func(host model.Machine, jobID string, attempt int) // tests replace destroying a Windows job's VM
-	waiters             map[string][]chan model.Job
-	sealedSecrets       map[string]map[string]string
-	interactiveFn       func(ctx context.Context, m model.Machine, on bool) error // tests replace applying Interactive mode on a machine
-	capabilitiesFn      func(ctx context.Context, m model.Machine, caps worker.Capabilities) error
-	draining            bool
-	pairs               pairings // machines asking to join through the installer (pair.go)
-	tunnels             tunnels  // reverse SSH tunnels to machines that can't reach this one (tunnel.go)
-	drainGen            int      // which drain draining belongs to, so an old one's timer lifts nothing newer
-	stopping            bool
-	startedAt           time.Time
-	reapInterval        time.Duration
-	reapFn              func(ctx context.Context, m model.Machine, keep []string, grace time.Duration) ([]string, error)
-	probing             map[string]bool                                                   // machines with a probe under way
-	linkDroppedAt       map[string]time.Time                                              // when markOffline last saw each machine's link drop
-	probeFn             func(ctx context.Context, m model.Machine) (model.Machine, error) // tests replace probing a worker
-	telemetryLatest     map[string]*model.MachineTelemetry
-	telemetryHist       map[string][]model.TelemetryPoint
-	tickCh              chan struct{}
-	stopCh              chan struct{}
+	runDone             map[string]chan struct{}                                              // job attempt -> closed when the goroutine running it returns
+	requeueing          map[string]string                                                     // job -> why it waits: its stopped machine is still ending its last run
+	shedAt              map[string]time.Time                                                  // machine -> when Takt last sent a job back from it to free memory
+	stopFn              func(m model.Machine, jobID string)                                   // tests replace stopping a job on a worker
+	revokeFn            func(machine, jobID string, attempt int) (worker.RevokeResult, error) // tests replace asking a worker
+
+	stopWinVMFn     func(host model.Machine, jobID string, attempt int) // tests replace destroying a Windows job's VM
+	waiters         map[string][]chan model.Job
+	sealedSecrets   map[string]map[string]string
+	interactiveFn   func(ctx context.Context, m model.Machine, on bool) error // tests replace applying Interactive mode on a machine
+	capabilitiesFn  func(ctx context.Context, m model.Machine, caps worker.Capabilities) error
+	draining        bool
+	pairs           pairings // machines asking to join through the installer (pair.go)
+	tunnels         tunnels  // reverse SSH tunnels to machines that can't reach this one (tunnel.go)
+	drainGen        int      // which drain draining belongs to, so an old one's timer lifts nothing newer
+	stopping        bool
+	startedAt       time.Time
+	reapInterval    time.Duration
+	reapFn          func(ctx context.Context, m model.Machine, keep []string, grace time.Duration) ([]string, error)
+	probing         map[string]bool                                                   // machines with a probe under way
+	linkDroppedAt   map[string]time.Time                                              // when markOffline last saw each machine's link drop
+	probeFn         func(ctx context.Context, m model.Machine) (model.Machine, error) // tests replace probing a worker
+	telemetryLatest map[string]*model.MachineTelemetry
+	telemetryHist   map[string][]model.TelemetryPoint
+	tickCh          chan struct{}
+	stopCh          chan struct{}
 }
 
 func New(cfg Config) (*Coordinator, error) {
@@ -725,6 +727,9 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	if err != nil {
 		return j, err
 	}
+	if err := c.resolveRerun(&j); err != nil {
+		return j, err
+	}
 	if err := placeByNeeds(&j, c.selfName()); err != nil {
 		return j, err
 	}
@@ -1256,6 +1261,9 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		// starts, rather than wait for the reaper to find it.
 		c.stopAttemptOn(ctx, m, j)
 	}
+	if !c.grantLaunch(&j, m, m.Name, false) {
+		return
+	}
 	if err := c.remoteFor(m).StartDetachedJob(ctx, req); err != nil {
 		if ctx.Err() != nil {
 			c.stopIfOver(j, m) // the request may have reached the worker
@@ -1267,6 +1275,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		c.handleInfraFailure(j, m, err.Error(), 0)
 		return
 	}
+	c.launchTaken(&j)
 	_ = logFile.Close()
 	c.attachAndFinish(j, m, 0, capMem)
 }
@@ -1297,6 +1306,10 @@ func (c *Coordinator) requeueForLink(j model.Job, m model.Machine, logFile io.Wr
 	}
 	if c.isStopping() {
 		return // the next coordinator starts it again
+	}
+	if ok, proof := c.mayRunAgain(&cur, LinkReattachWait); !ok {
+		c.interrupt(cur, host, fmt.Sprintf("the link to %s failed as the job was starting (%v)", host.Name, err), proof, 0)
+		return
 	}
 	now := time.Now()
 	if cur.LinkFailedSince.IsZero() || now.Sub(cur.LinkFailedSince) > LinkReattachWait {
@@ -1562,6 +1575,10 @@ func (c *Coordinator) handleMemoryCapOOM(j model.Job, m model.Machine, capMemMB,
 	bumped = c.largestPlaceable(machines, j, bumped, capMemMB, now)
 
 	stopped := worker.CapStopped(reason)
+	if ok, proof := c.mayRunAgain(&j, 0); !ok {
+		c.interrupt(j, m, stopped, proof, observed)
+		return
+	}
 	say := func(line string) {
 		if logFile != nil {
 			_, _ = fmt.Fprintf(logFile, "\ntakt: %s\n", line)
@@ -1604,7 +1621,18 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 		c.finishJob(j.ID, model.StateLost, 1, peakMemMB, 0, 0, reason, "", m)
 		return
 	}
-	if strings.HasPrefix(reason, worker.MovedRequeue) {
+	if ok, proof := c.mayRunAgain(&j, 0); !ok {
+		c.interrupt(j, m, "infra failure: "+reason, proof, peakMemMB)
+		return
+	}
+	// A run-once job proven not to have started goes back to the queue: the
+	// coordinator took its attempt back, or stopped before sending it.
+	unstarted := worker.IsLaunchVoid(reason)
+	if j.RunsOnce() && reason == worker.RunnerGone && j.Retries < 1 {
+		unstarted = true
+		j.Retries++
+	}
+	if unstarted || strings.HasPrefix(reason, worker.MovedRequeue) {
 		attempt := j.Attempt()
 		backToQueue(&j) // a new attempt, with no failure or retry counted
 		j.Reason = reason
@@ -2079,6 +2107,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		}
 	}
 
+	c.addFleetRoutes(mux, withVersion, admin)
 	mux.HandleFunc("GET /status", withVersion(func(w http.ResponseWriter, r *http.Request) {
 		st, err := c.Status()
 		st.Admin = !c.submitOff(clientMachine(r))
@@ -2319,7 +2348,10 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		if j.Submitter != "" {
 			j.SubmitterPID = 0
 		}
-		out, err := c.Submit(j)
+		out, again, err := c.alreadySubmitted(j)
+		if err == nil && !again {
+			out, err = c.Submit(j)
+		}
 		writeJSON(w, out, err)
 	}))
 	mux.HandleFunc("POST /drain", withVersion(admin(func(w http.ResponseWriter, r *http.Request) {

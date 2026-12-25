@@ -12,10 +12,10 @@ import (
 // its help and the CLI reference list them.
 
 type runOptions struct {
-	isolation, priority, mem, features, name, cwd, group, canary, fromHook, machine *string
-	cores, gpuMem, timeout                                                          *int
-	here, noCache, detach, asJSON, quiet                                            *bool
-	artifacts, env, with                                                            stringListFlag
+	isolation, rerun, priority, mem, features, name, cwd, group, canary, fromHook, machine *string
+	cores, gpuMem, timeout                                                                 *int
+	here, noCache, detach, asJSON, quiet                                                   *bool
+	artifacts, env, with                                                                   stringListFlag
 }
 
 func defineRunFlags(fs *flag.FlagSet) *runOptions {
@@ -25,6 +25,7 @@ func defineRunFlags(fs *flag.FlagSet) *runOptions {
 	o.cores = fs.Int("cores", 0, "Cores to reserve: a share, not a cap. Learned from its past runs; 1 for a new name")
 	o.gpuMem = fs.Int("gpu-mem", 0, "GPU memory it needs, in MB (without it: what its past runs used)")
 	o.isolation = fs.String("isolation", "", "Execution policy: auto (default), isolated (project container or VM), native (trusted host), sandbox (MXC)")
+	o.rerun = fs.String("rerun", "", "When Takt may run it again after its machine failed, slept or went away: always, before-start (only when nothing of it ran yet) or never. Without it, the fleet's default (takt fleet), which starts as always")
 	o.features = fs.String("feature", "", "What it needs, comma-separated: darwin, windows (windows-vm for a fresh Windows VM, windows-native for a Windows machine of the fleet), xcode, ios-simulator, browser, arm64, amd64, or a GPU capability (cuda, nvenc, vaapi, vulkan, opengl, rocm, metal). Never a machine")
 	o.priority = fs.String("priority", "P1", "P0 landing, P1 checks (the default), P2 explore, P3 idle. A P2 or P3 job that waits 30 minutes moves up one class")
 	o.timeout = fs.Int("timeout", 3600, "Stop it after this many seconds (default 3600)")
@@ -183,6 +184,14 @@ func defineMachineSetFlags(fs *flag.FlagSet) *machineSetOptions {
 	return o
 }
 
+type fleetSetOptions struct{ rerunDefault *string }
+
+func defineFleetSetFlags(fs *flag.FlagSet) *fleetSetOptions {
+	return &fleetSetOptions{
+		rerunDefault: fs.String("rerun-default", "", "The rerun policy of jobs that set none: always, before-start or never. An empty value goes back to always. Jobs already submitted keep theirs"),
+	}
+}
+
 type machineDrainOptions struct{ remove, cancel *bool }
 
 func defineMachineDrainFlags(fs *flag.FlagSet) *machineDrainOptions {
@@ -252,7 +261,7 @@ var commands = []*command{
 		usage: []string{"takt run [options] -- COMMAND...", "takt run [options] JOB"},
 		flags: func(fs *flag.FlagSet) { defineRunFlags(fs) },
 		options: []optionGroup{
-			{"What the job needs", []string{"name NAME", "mem SIZE", "cores N", "gpu-mem MB", "feature LIST", "isolation MODE", "priority CLASS", "timeout SECONDS"}},
+			{"What the job needs", []string{"name NAME", "mem SIZE", "cores N", "gpu-mem MB", "feature LIST", "isolation MODE", "priority CLASS", "timeout SECONDS", "rerun POLICY"}},
 			{"Where it runs", []string{"here", "cwd DIR", "with DIR"}},
 			{"What it takes and brings back", []string{"env NAME[=VALUE]", "artifact PATH"}},
 			{"Alongside other jobs", []string{"group ID", "no-cache"}},
@@ -438,6 +447,24 @@ var commands = []*command{
 		usage:   []string{"sudo takt machine setup-interactive [--user USER]"},
 		flags:   defineSetupInteractiveFlags,
 		options: []optionGroup{{"Who", []string{"user USER"}}},
+	},
+	{
+		name: "fleet", group: "Machines",
+		summary: "Show or change the settings of the whole fleet",
+		about:   "Show the settings that hold for the whole fleet.",
+		usage:   []string{"takt fleet [--json]", "takt fleet set OPTION VALUE..."},
+		flags:   func(fs *flag.FlagSet) { defineJSONFlag(fs) },
+		options: []optionGroup{{"Output", []string{"json"}}},
+	},
+	{
+		name: "fleet set", group: "Machines",
+		summary:  "Change the settings of the whole fleet",
+		about:    "Change the settings that hold for the whole fleet.",
+		details:  "Only a trusted machine can change them. An empty value goes back to Takt's own.",
+		examples: []string{"takt fleet set --rerun-default before-start"},
+		usage:    []string{"takt fleet set OPTION VALUE..."},
+		flags:    func(fs *flag.FlagSet) { defineFleetSetFlags(fs) },
+		options:  []optionGroup{{"Settings", []string{"rerun-default POLICY"}}},
 	},
 	{
 		name: "sleep", group: "Machines",

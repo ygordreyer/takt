@@ -1,0 +1,63 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+
+	"takt.now/takt/internal/model"
+)
+
+// FleetSetting reads a setting that holds for the whole fleet; "" when
+// nobody set it.
+func (s *Store) FleetSetting(key string) (string, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM fleet_settings WHERE key = ?`, key).Scan(&v)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return v, err
+}
+
+// SetFleetSetting records a fleet setting; "" clears it.
+func (s *Store) SetFleetSetting(key, value string) error {
+	if value == "" {
+		_, err := s.db.Exec(`DELETE FROM fleet_settings WHERE key = ?`, key)
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO fleet_settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+// SaveJobDurably is SaveJob that returns only once the write is on disk. The
+// store's own mode may lose the last writes to a power cut, which a launch
+// record must survive.
+func (s *Store) SaveJobDurably(j model.Job) error {
+	return s.durably(func(x execer) error { return saveJob(x, j) })
+}
+
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+type connExecer struct{ c *sql.Conn }
+
+func (x connExecer) Exec(query string, args ...any) (sql.Result, error) {
+	return x.c.ExecContext(context.Background(), query, args...)
+}
+
+// durably runs write with every commit synced to disk.
+func (s *Store) durably(write func(execer) error) error {
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	x := connExecer{conn}
+	// fullfsync is macOS's flush through the drive's own cache.
+	if _, err := x.Exec(`PRAGMA synchronous=FULL; PRAGMA fullfsync=ON`); err != nil {
+		return err
+	}
+	defer func() { _, _ = x.Exec(`PRAGMA synchronous=NORMAL; PRAGMA fullfsync=OFF`) }()
+	return write(x)
+}

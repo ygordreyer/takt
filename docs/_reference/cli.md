@@ -36,6 +36,7 @@ Machines:
   approve       Let a machine that asked join, or list those asking
   deny          Turn away a machine that asked to join
   machine       Change a machine: jobs, drain, auto-sleep, Interactive, VMs
+  fleet         Show or change the settings of the whole fleet
   sleep         Put a machine to sleep now
   wake          Wake a machine now
   remove        Remove a machine from the fleet
@@ -117,6 +118,10 @@ What the job needs:
                       idle. A P2 or P3 job that waits 30 minutes moves up
                       one class
   --timeout SECONDS   Stop it after this many seconds (default 3600)
+  --rerun POLICY      When Takt may run it again after its machine failed,
+                      slept or went away: always, before-start (only when
+                      nothing of it ran yet) or never. Without it, the
+                      fleet's default (takt fleet), which starts as always
 
 Where it runs:
   --here              Run on this machine, in your checkout as it is. Only
@@ -565,6 +570,50 @@ Usage:
 Who:
   --user USER         The user Takt's worker runs as (default: the user who
                       ran sudo)
+
+Global options:
+  -h, --help          Print this help
+  -v, --verbose       Say more, the coordinator's own error details included
+```
+
+### takt fleet
+
+Show the settings that hold for the whole fleet.
+
+```text
+Usage:
+  takt fleet [--json]
+  takt fleet set OPTION VALUE...
+
+Commands:
+  takt fleet set  Change the settings of the whole fleet
+
+Output:
+  --json              Print JSON instead, which is stable to parse
+
+Global options:
+  -h, --help          Print this help
+  -v, --verbose       Say more, the coordinator's own error details included
+```
+
+### takt fleet set
+
+Change the settings that hold for the whole fleet.
+
+Only a trusted machine can change them. An empty value goes back to Takt's own.
+
+```text
+Examples:
+  takt fleet set --rerun-default before-start
+
+Usage:
+  takt fleet set OPTION VALUE...
+
+Settings:
+  --rerun-default POLICY
+                      The rerun policy of jobs that set none: always,
+                      before-start or never. An empty value goes back to
+                      always. Jobs already submitted keep theirs
 
 Global options:
   -h, --help          Print this help
@@ -1165,12 +1214,14 @@ takt exits with:
   4    no coordinator answered, or this machine is in no fleet
   75   the job is still queued and only a person can end its wait
        (takt run and takt wait, when they print to no terminal)
+  76   the job was interrupted: its machine failed, slept or was needed, and
+       its rerun policy keeps Takt from running it again
   130  you interrupted it (Ctrl-C)
 
 takt run, takt wait and takt logs -f exit with their job's own code.
 When Takt itself can't run the job, they exit 1 and print a line that
 starts with "takt:" on stderr. takt wait --json says which it was in its
-"outcome": passed, failed, timeout, cancelled or infra.
+"outcome": passed, failed, timeout, cancelled, infra or interrupted.
 ```
 
 ## Files

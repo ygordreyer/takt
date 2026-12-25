@@ -1,0 +1,90 @@
+package coord
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+
+	"takt.now/takt/internal/model"
+)
+
+// Settings that hold for the whole fleet (takt fleet set). Without one,
+// Takt does what it did before the setting existed.
+
+// FleetSettings are the settings as set; an empty one was never set.
+type FleetSettings struct {
+	RerunDefault string `json:"rerun_default,omitempty"`
+}
+
+// FleetSettingsChange is what to change; a nil field stays, an empty one
+// goes back to Takt's own.
+type FleetSettingsChange struct {
+	RerunDefault *string `json:"rerun_default,omitempty"`
+}
+
+// FleetSettings reads the fleet's settings.
+func (c *Coordinator) FleetSettings() (FleetSettings, error) {
+	var s FleetSettings
+	var err error
+	s.RerunDefault, err = c.store.FleetSetting(rerunDefaultKey)
+	return s, err
+}
+
+// SetFleetSettings changes the fleet's settings, all or none, and logs who
+// asked.
+func (c *Coordinator) SetFleetSettings(ch FleetSettingsChange, from string) (FleetSettings, error) {
+	set := map[string]string{}
+	if ch.RerunDefault != nil {
+		v, err := model.ParseRerun(*ch.RerunDefault)
+		if err != nil {
+			return FleetSettings{}, err
+		}
+		set[rerunDefaultKey] = v
+	}
+	for key, v := range set {
+		if err := c.store.SetFleetSetting(key, v); err != nil {
+			return FleetSettings{}, err
+		}
+		fmt.Fprintf(os.Stderr, "takt: fleet setting %s=%q, from %s\n", key, v, from)
+	}
+	c.triggerTick()
+	return c.FleetSettings()
+}
+
+func (c *Coordinator) addFleetRoutes(mux *http.ServeMux, wrap, admin func(http.HandlerFunc) http.HandlerFunc) {
+	mux.HandleFunc("GET /fleet/settings", wrap(func(w http.ResponseWriter, _ *http.Request) {
+		s, err := c.FleetSettings()
+		writeJSON(w, s, err)
+	}))
+	mux.HandleFunc("POST /fleet/settings", wrap(admin(func(w http.ResponseWriter, r *http.Request) {
+		var ch FleetSettingsChange
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields() // a setting this build doesn't know is never dropped quietly
+		if err := dec.Decode(&ch); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		from := "the CLI"
+		if asker := clientMachine(r); asker != "" {
+			from += " on " + asker
+		}
+		s, err := c.SetFleetSettings(ch, from)
+		writeJSON(w, s, err)
+	})))
+}
+
+// FleetSettings asks the coordinator for the fleet's settings.
+func (c *Client) FleetSettings(ctx context.Context) (FleetSettings, error) {
+	var s FleetSettings
+	err := c.doJSON(ctx, "GET", "/fleet/settings", nil, &s)
+	return s, err
+}
+
+// SetFleetSettings changes the fleet's settings and returns them.
+func (c *Client) SetFleetSettings(ctx context.Context, ch FleetSettingsChange) (FleetSettings, error) {
+	var s FleetSettings
+	err := c.doJSON(ctx, "POST", "/fleet/settings", ch, &s)
+	return s, err
+}

@@ -55,6 +55,9 @@ func dedupeKey(j model.Job) string {
 		spec, _ := json.Marshal([]any{c.Source, c.Image, c.User, c.GPU, c.Env})
 		key += "\x00default\x00" + string(spec)
 	}
+	if j.RunsOnce() { // never shares the run of a job that may repeat it
+		key += "\x00rerun\x00" + j.Rerun
+	}
 	if len(j.With) > 0 { // the code it builds against, and where it sits
 		key += "\x00with\x00" + j.RepoPath
 		for _, w := range j.With {
@@ -138,6 +141,10 @@ func (c *Coordinator) attachedToLocked(id string) []model.Job {
 func (c *Coordinator) releaseAttachedLocked(orig model.Job) {
 	attached := c.attachedToLocked(orig.ID)
 	if len(attached) == 0 {
+		return
+	}
+	if lead := attached[0]; lead.RunsOnce() && sharedRunUsed(orig) {
+		c.interruptAttachedLocked(orig)
 		return
 	}
 	why := "job " + orig.ID + " it shared ended (" + orig.Reason + ")"

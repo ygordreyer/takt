@@ -966,7 +966,7 @@ export default class Takt extends View {
   filteredLog() {
     const q = this.search?.value().trim().toLowerCase() || "";
     return (this.data.log || []).filter(r =>
-      (this.filter === "all" || this.filter === r.badge || (this.filter === "failed" && r.badge === "lost")) &&
+      (this.filter === "all" || this.filter === r.badge || (this.filter === "failed" && (r.badge === "lost" || r.badge === "interrupted"))) &&
       [r.title,r.detail,r.badge,r.machine].join(" ").toLowerCase().includes(q)).sort((a,b) => b.at-a.at);
   }
 

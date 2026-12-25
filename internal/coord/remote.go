@@ -59,6 +59,14 @@ func (r remote) StopJob(ctx context.Context, jobID string) error {
 	return r.hub.Call(ctx, r.name, []string{"stop", jobID}, nil, nil, nil)
 }
 
+// RevokeLaunch takes an attempt's launch permission back from the worker,
+// or learns that it was used. A worker from before the call refuses it.
+func (r remote) RevokeLaunch(ctx context.Context, jobID string, attempt int) (worker.RevokeResult, error) {
+	var res worker.RevokeResult
+	err := r.hub.Call(ctx, r.name, []string{"revoke", jobID, strconv.Itoa(attempt)}, nil, nil, &res)
+	return res, err
+}
+
 func (r remote) ReapJobs(ctx context.Context, keep []string, grace time.Duration, owner string) (worker.ReapResult, error) {
 	body, _ := json.Marshal(worker.ReapRequest{Keep: keep, GraceSec: int(grace.Seconds()), Owner: owner})
 	var res worker.ReapResult

@@ -558,10 +558,12 @@ const exitCodesText = `takt exits with:
   4    no coordinator answered, or this machine is in no fleet
   75   the job is still queued and only a person can end its wait
        (takt run and takt wait, when they print to no terminal)
+  76   the job was interrupted: its machine failed, slept or was needed, and
+       its rerun policy keeps Takt from running it again
   130  you interrupted it (Ctrl-C)
 
 takt run, takt wait and takt logs -f exit with their job's own code.
 When Takt itself can't run the job, they exit 1 and print a line that
 starts with "takt:" on stderr. takt wait --json says which it was in its
-"outcome": passed, failed, timeout, cancelled or infra.
+"outcome": passed, failed, timeout, cancelled, infra or interrupted.
 `

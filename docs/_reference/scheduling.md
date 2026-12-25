@@ -182,6 +182,24 @@ Cores work the same way, with one more rule: since CPU is a weight, a job that u
 - **Drain.** Turning **Run jobs here** off on a machine stops its jobs and puts them back in the queue under the same id, counted as neither failure nor retry. `takt machine drain MACHINE` is the gentle way: the machine takes no new job, and the ones running there finish. With `--remove`, Takt then removes it from the fleet, as `takt remove` does. `takt drain` stops new placements on every machine so the coordinator can restart.
 - **Ownership.** If the agent that ran `takt run` goes away, its job is cancelled. `takt run --detach` jobs keep running on their own.
 
+### Jobs that must not run twice
+
+Everything above starts a job again under its own id, which is right for a build or a test and wrong for a job that publishes, pays or migrates. `--rerun` (`rerun` in `takt.yml` and over MCP) says what a job allows:
+
+| Policy | Meaning |
+| :--- | :--- |
+| `always` | Takt may start it again after any of the above. The default. |
+| `before-start` | Takt may start it again only while nothing of it has run. |
+| `never` | One attempt, even if nothing of it ran. |
+
+A job has started once the first process its project controls may have: preparing its image or installing its tools counts, fetching its commit does not. From then on a `before-start` job is never started again, whatever happens to its machine, its worker, the coordinator or the network. It ends as **interrupted**, with exit code 76 and a reason that says what stopped it. That is no failure of the job: look at what it did, then run it again yourself.
+
+Two records make sure of it. The coordinator writes down, on disk, that it gave an attempt to a machine before it sends it, and gives a job no second permission while the first may have been used. The worker writes down that the attempt launches before it runs anything of the project, and only one runner can. To take an attempt back, the coordinator asks that worker to void it: a voided attempt can't launch, even if its start arrives late, and only then may the job run elsewhere. A machine that doesn't answer proves nothing, so the job isn't started again.
+
+A job that shares an identical job's run ([in-flight deduplication](#not-wasting-work)) shares its one start too, and only with jobs of the same policy. A `takt run` whose submit got no answer asks again with the same job id, so it is queued once.
+
+`takt fleet set --rerun-default before-start` changes the default for jobs that name no policy.
+
 ## Not wasting work
 
 - **Fail-fast groups.** When a job in a `--group` fails, the group's other jobs are cancelled on every machine.

@@ -57,10 +57,13 @@ const (
 	StateFailed    JobState = "failed"
 	StateCancelled JobState = "cancelled"
 	StateLost      JobState = "lost"
+	// StateInterrupted: its run ended without a verdict and its rerun
+	// policy (rerun.go) keeps Takt from running it again.
+	StateInterrupted JobState = "interrupted"
 )
 
 func (s JobState) Terminal() bool {
-	return s == StateDone || s == StateFailed || s == StateCancelled || s == StateLost
+	return s == StateDone || s == StateFailed || s == StateCancelled || s == StateLost || s == StateInterrupted
 }
 
 // Needs declares what a job requires from a machine.
@@ -940,6 +943,8 @@ type Job struct {
 	Detached     bool       `json:"detached,omitempty"` // True for `takt run --detach`; false for a waiting `takt run`
 	Canary       string     `json:"canary,omitempty"`   // run with this staged takt build (deploy canary)
 	NoCache      bool       `json:"no_cache,omitempty"` // run afresh: attach to no identical job, and run a failed Windows setup again
+	Rerun        string     `json:"rerun,omitempty"`    // always, before-start or never (rerun.go); "" is always
+	Launch       *Launch    `json:"launch,omitempty"`   // its launch permission, for a policy other than always
 	SubmitterPID int        `json:"submitter_pid,omitempty"`
 	WaitReason   string     `json:"wait_reason,omitempty"` // Populated live in Status() for queued jobs
 	WaitRoom     string     `json:"wait_room,omitempty"`   // with WaitReason: what the machines it could use lack, when only room holds it (no job-specific needs)
@@ -976,7 +981,7 @@ type Job struct {
 	VM            string    `json:"vm,omitempty"`      // the VM it runs in on Machine ("macOS VM", "Linux VM", "Windows VM"), "" when on Machine itself
 	ExitCode      int       `json:"exit_code"`
 	Reason        string    `json:"reason,omitempty"`
-	WasteCause    string    `json:"waste_cause,omitempty"` // fail_fast, infra, timeout, cancelled
+	WasteCause    string    `json:"waste_cause,omitempty"` // fail_fast, infra, timeout, cancelled, interrupted
 	Retries       int       `json:"retries"`
 	Requeues      int       `json:"requeues,omitempty"`    // times it went back to the queue because its machine was stopped, or its link failed as it was starting
 	AskedCores    int       `json:"asked_cores,omitempty"` // the cores it asked for, when a machine granted fewer

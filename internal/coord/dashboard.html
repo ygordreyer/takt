@@ -926,7 +926,7 @@ header {
   font-size: 10.5px;
 }
 .st-badge.done { background: var(--green-soft); color: var(--green); }
-.st-badge.failed, .st-badge.lost { background: var(--red-soft); color: var(--red); }
+.st-badge.failed, .st-badge.lost, .st-badge.interrupted { background: var(--red-soft); color: var(--red); }
 .st-badge.cancelled { background: var(--amber-soft); color: var(--amber); }
 .st-badge.running, .st-badge.queued { background: var(--track); color: var(--muted); }
 /* Machine controls: small, in one order. Sleep and Auto share a box. */
@@ -1990,7 +1990,7 @@ function spawnExitChip(machineName, label, state) {
   const row = lane.querySelector('.exit-row');
   if (!row) return;
   const chip = document.createElement('span');
-  chip.className = 'exit-chip ' + (state === 'failed' || state === 'lost' ? 'failed' : (state === 'cancelled' ? 'cancelled' : 'done'));
+  chip.className = 'exit-chip ' + (state === 'failed' || state === 'lost' || state === 'interrupted' ? 'failed' : (state === 'cancelled' ? 'cancelled' : 'done'));
   chip.textContent = `${label} · ${state}`;
   chip.addEventListener('animationend', () => chip.remove());
   row.appendChild(chip);
@@ -2675,7 +2675,7 @@ function jobDetails(j, m) {
     isSet(j.ended_at) ? `ended ${fmtHHMMSS(j.ended_at)}` : '',
   ].filter(Boolean).join(' · ');
   add('Times', esc(times));
-  if (['done', 'failed', 'cancelled', 'lost'].includes(j.state)) {
+  if (['done', 'failed', 'cancelled', 'lost', 'interrupted'].includes(j.state)) {
     add('Exit', esc(`${j.state} · exit ${j.exit_code}${j.reason ? ' · ' + j.reason : ''}`));
   }
   add('Sizing', esc(j.sizing_hint || ''));
@@ -2762,7 +2762,7 @@ function renderEventLog(st) {
   const q = (document.getElementById('log-search').value || '').trim().toLowerCase();
   const filtered = recent.filter(j => {
     if (logFilterState !== 'all') {
-      if (logFilterState === 'failed' && j.state !== 'failed' && j.state !== 'lost') return false;
+      if (logFilterState === 'failed' && j.state !== 'failed' && j.state !== 'lost' && j.state !== 'interrupted') return false;
       if (logFilterState !== 'failed' && j.state !== logFilterState) return false;
     }
     if (!q) return true;

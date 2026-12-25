@@ -90,6 +90,10 @@ CREATE TABLE IF NOT EXISTS images (
 	used_at INTEGER NOT NULL,
 	PRIMARY KEY (repo, tag, machine)
 );
+CREATE TABLE IF NOT EXISTS fleet_settings (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS machine_order (
 	name TEXT PRIMARY KEY,
 	pos INTEGER NOT NULL
@@ -327,7 +331,9 @@ func decodeMachine(raw string) (model.Machine, error) {
 	return m, nil
 }
 
-func (s *Store) SaveJob(j model.Job) error {
+func (s *Store) SaveJob(j model.Job) error { return saveJob(s.db, j) }
+
+func saveJob(db execer, j model.Job) error {
 	raw, err := json.Marshal(j)
 	if err != nil {
 		return err
@@ -336,7 +342,7 @@ func (s *Store) SaveJob(j model.Job) error {
 	if !j.EndedAt.IsZero() {
 		ended = j.EndedAt.Unix()
 	}
-	_, err = s.db.Exec(
+	_, err = db.Exec(
 		`INSERT INTO jobs(id, state, priority, group_id, dedupe_key, machine, created_at, ended_at, data)
 		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET

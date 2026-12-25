@@ -131,6 +131,7 @@ type Coordinator struct {
 	cancels             map[string]context.CancelFunc
 	runDone             map[string]chan struct{}                                              // job attempt -> closed when the goroutine running it returns
 	requeueing          map[string]string                                                     // job -> why it waits: its stopped machine is still ending its last run
+	ending              map[string]model.Job                                                  // run -> a stopped job whose processes are still ending on its machine (ending.go)
 	shedAt              map[string]time.Time                                                  // machine -> when Takt last sent a job back from it to free memory
 	stopFn              func(m model.Machine, jobID string)                                   // tests replace stopping a job on a worker
 	revokeFn            func(machine, jobID string, attempt int) (worker.RevokeResult, error) // tests replace asking a worker
@@ -435,9 +436,10 @@ func (c *Coordinator) reapKeep() (map[string][]string, bool) {
 	if err != nil {
 		return nil, false
 	}
-	// Daemons a job that ended normally left behind (a shared Postgres a
+	// Containers a job that ended normally left behind (a shared Postgres a
 	// --here CI started for its siblings) live for FinishedKeep, so jobs
 	// still using them aren't cut off; cancelled and lost jobs go at once.
+	// Its processes ended with it (leftovers_unix.go in worker).
 	if done, err := c.store.ListJobsEndedSince(time.Now().Add(-FinishedKeep), model.StateDone, model.StateFailed); err == nil {
 		live = append(live, done...)
 	}
@@ -989,7 +991,7 @@ func (c *Coordinator) scheduleTick() {
 	actions := sched.Plan(sched.Snapshot{
 		Now:        now,
 		Machines:   machines,
-		Running:    running,
+		Running:    c.withEndingLocked(running),
 		Queued:     realQueued,
 		History:    history,
 		WakeGaveUp: c.wakeGaveUpLocked(now),
@@ -1568,12 +1570,6 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 	c.completeJobExecution(ctx, j, m, res, capMem, logFile)
 }
 
-func (c *Coordinator) stopOnWorker(m model.Machine, jobID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = c.remoteFor(m).StopJob(ctx, jobID)
-	cancel()
-}
-
 func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m model.Machine, res worker.ExecResult, capMem int, logFile *os.File) {
 	if c.isStopping() {
 		return
@@ -1908,6 +1904,7 @@ func (c *Coordinator) cancelJobLocked(j model.Job, reason, wasteCause string) er
 	if j.Machine != "" && j.AttachedTo == "" { // an attached job runs nothing of its own
 		if m, mok, _ := c.store.GetMachine(j.Machine); mok {
 			appendJobLog(j.LogPath, stoppingLine(reason))
+			c.holdRoomLocked(j) // until the worker says it is gone (ending.go)
 			go c.stopOnWorker(m, jobID)
 		}
 	}

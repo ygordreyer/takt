@@ -76,6 +76,22 @@ Set `TAKT_JOB_WRAPPER` in the worker's environment to put a program in front of 
 
 Takt's own work for a job, such as checking its snapshot out with Git, doesn't go through the wrapper. Neither do containers a job starts itself.
 
+## Nothing a job starts outlives it
+
+When a native job ends, by itself, by a cancel, at its time limit or because its machine stopped taking jobs, Takt ends every process it left: in the background, under `nohup`, or in a session of its own. They get 2 seconds to finish by themselves, then TERM, and KILL 10 seconds later. The job's exit code stays its own, its log says how many processes were ended, and its memory, cores and seats stay taken until they are gone. This holds for `--here` jobs too, so a server that should stay up needs a job of its own that stays in the foreground.
+
+- **Windows.** The job runs in a Job Object that no process can leave, and Windows ends what is in it with the job.
+- **macOS and Linux.** Takt marks each job with a random `TAKT_JOB_MARK` in its environment and follows the processes it starts. It ends a process only when the mark, its parents or its process group prove that it is the job's, and its start time that it is still that process. Names and arguments decide nothing.
+- **What it can't end.** Work a job hands to a service that was running already (launchd, systemd, a Docker daemon, a tmux server) isn't the job's process. On a Mac with System Integrity Protection, the environment of Apple's own programs is hidden, so one that a job starts in a new session through a parent that ends within a millisecond or so can be missed.
+
+## The environment a job gets
+
+A native job doesn't see the environment its worker was started in, which can hold a person's or a service's passwords. It gets the basics (`PATH`, `HOME`, the user's name, the temporary folder, the language, the XDG folders and, on Windows, the variables set for the whole machine), Takt's own `TAKT_CORES` and the like, and what the job brings with `--env` and secrets.
+
+To give every job on a machine more, name the variables in `TAKT_JOB_ENV` in the worker's environment, separated by spaces or commas: `TAKT_JOB_ENV="JAVA_HOME ANDROID_* HTTPS_PROXY"`. Names that start with `TAKT_` are never passed on this way.
+
+A native job still runs as the worker's account. It can read that account's files, and the environment of its other processes where the system allows it.
+
 ## The takt account
 
 By default on Linux and Windows (and on a Mac with `--whole-machine`), Takt runs for the whole machine, as an unprivileged account of its own, `takt`: it runs the services and the jobs, and owns Takt's state, caches and programs. Jobs don't run as you, so a job can't read your home. The person who installed Takt is in the group `takt`, which lets them reach the coordinator's socket, deploy builds and restart Takt's services; `sudo takt system add-user <name>` adds someone else.
@@ -140,6 +156,7 @@ On macOS and Windows, `takt protect --self` looks for an already protected sessi
 - **Names.** A machine can't join under the name of a machine that is in the fleet: an approved request joins as the name you approved, `takt join <host>` as the name it chose, and a pasted join line is refused when its name is taken. To put a machine back after it was wiped or replaced, print its line with `takt join-command --replace <machine>`, or `takt remove <machine>` first. A machine that joins its own coordinator again shows the credential it has, and keeps its name.
 - **Revocation.** `takt remove <machine>` revokes its token at once, and the worker uninstalls itself when it next connects.
 - **The CLI and MCP** reach the coordinator through a local socket on its machine, and with the worker's token from other joined machines. A joined machine's token can send jobs to every other machine, and what a job runs as on a machine is in the table above: a machine in your fleet is a machine you trust with the others. For one you trust less, turn **Trusted** off for it (`takt machine set <machine> --trusted off`, from another machine): new jobs then run only on that machine with their normal isolation. The coordinator still receives the project snapshot. Commands on the machine can't cancel others' jobs, sleep and wake other machines, change their settings, add or remove machines, or make itself trusted again.
+- **Native jobs and the token.** A native job runs as the worker's account, so it can read the worker's token and do with it what a person at that machine can: submit jobs to every machine that takes them, cancel jobs, change settings, add and remove machines. On the coordinator's own machine it can use the local socket the same way. Turn **Trusted** off for machines that only run jobs: a stolen token then reaches no other machine. It can still take that machine's place in the fleet, and so get the jobs sent to it, until `takt remove`.
 - **Job VMs.** The worker in a Windows job's VM gets a token for that one job. With it the worker links up and reports to the event log, and nothing else: the code the job runs can read the token, and it can't submit or cancel jobs, read the fleet, or reach the image registry with it.
 
 ## Secrets

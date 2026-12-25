@@ -313,7 +313,7 @@ func plainProcessNote(goos string, memMB int) string {
 // hostJobEnv is the environment a job run on this machine itself starts
 // from, before what it brings.
 func hostJobEnv() []string {
-	env := withoutWrapper(os.Environ())
+	env := jobBaseEnv(os.Environ())
 	// The runner's environment is the service manager's, which may lack the
 	// user's own tool directories; a job here finds what the user's shell does.
 	if home, err := os.UserHomeDir(); err == nil {
@@ -386,6 +386,7 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 	if req.startWith, err = req.starter(); err != nil {
 		return ExecResult{ExitCode: 1, InfraError: err.Error()}
 	}
+	left := leaveNothing(&req)
 	jobEnv := req.Env
 	if runAs != "" {
 		// The person's session (their display, bus, compositor) reaches the
@@ -477,6 +478,7 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		cg = scopeCgroup(unit)
 	}
 	cg = jobCgroupDir(unit, cg)
+	defer left.watch(ctx, cmd, cg, out)()
 	if scoped && req.MemMB > 0 {
 		setOOMGroup(cg)
 	}

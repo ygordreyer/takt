@@ -44,7 +44,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 		dir = filepath.Join(repoRoot, sub)
 	}
 	checkoutSec := time.Since(start).Seconds()
-	if missing := req.missingProgram(dir, jobEnv(withoutWrapper(os.Environ()), req.Env), true); missing != "" {
+	if missing := req.missingProgram(dir, jobEnv(jobBaseEnv(os.Environ()), req.Env), true); missing != "" {
 		return req.withoutProgram(missing, out)
 	}
 	launch := func() error { return req.launch(ctx) }
@@ -58,7 +58,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 		req.Command = cmdExeLine(winCommandLine(req.Command))
 		argv := append(append([]string(nil), req.wrapper...), req.sandboxHelper)
 		cmd := exec.Command(argv[0], argv[1:]...)
-		cmd.Env = withoutWrapper(os.Environ())
+		cmd.Env = jobBaseEnv(os.Environ())
 		cmd.Dir = filepath.Dir(req.sandboxHelper)
 		cmd.Stdin = bytes.NewReader(req.sandboxInput(root))
 		res := runCappedProcess(ctx, jobObjectName(req.JobID, req.Attempt), cmd, memBoundsOf(req), req.Interactive, launch, out)
@@ -109,7 +109,7 @@ func runCapped(ctx context.Context, wrapper []string, name, cmdline, dir string,
 	cmd := exec.Command(prog)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line}
 	cmd.Dir = dir
-	cmd.Env = jobEnv(withoutWrapper(os.Environ()), env)
+	cmd.Env = jobEnv(jobBaseEnv(os.Environ()), env)
 	return runCappedProcess(ctx, name, cmd, mem, interactive, launch, out)
 }
 
@@ -261,7 +261,7 @@ func watchMemoryCap(job windows.Handle) <-chan struct{} {
 	return hit
 }
 
-// jobEnv is the job's environment: the worker's own, with Git for
+// jobEnv is the job's environment: base (jobBaseEnv), with Git for
 // Windows' bin folder (bash, sh) on PATH, then the job's variables. A
 // PATH or HOME from the submitting machine is left out (its Linux paths
 // would break Windows' own). Git's usr\bin stays off: its MSYS perl and

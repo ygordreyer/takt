@@ -147,15 +147,3 @@ func wrapperReadiness() (model.ReadyItem, bool) {
 	}
 	return model.ReadyItem{}, false
 }
-
-// withoutWrapper is env without the wrapper setting: it is the machine's,
-// not the job's.
-func withoutWrapper(env []string) []string {
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		if k, _, _ := strings.Cut(kv, "="); !strings.EqualFold(k, JobWrapperEnv) {
-			out = append(out, kv)
-		}
-	}
-	return out
-}

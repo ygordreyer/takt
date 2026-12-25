@@ -131,8 +131,10 @@ func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWa
 	backToQueue(&j)
 	j.Reason = note
 	c.requeueing[j.ID] = "going back to the queue: Takt is stopping it on " + m.Name
+	c.holdRoomLocked(old)
 	if err := c.store.SaveJob(j); err != nil {
 		delete(c.requeueing, j.ID)
+		delete(c.ending, runKey(old))
 		c.mu.Unlock()
 		return false
 	}
@@ -189,9 +191,10 @@ func backToQueue(j *model.Job) {
 func (c *Coordinator) stopAttemptOn(ctx context.Context, m model.Machine, j model.Job) {
 	if c.stopFn != nil {
 		c.stopFn(m, j.ID)
+		c.freeRoom(j.ID, m.Name)
 		return
 	}
-	if err := c.remoteFor(m).StopJob(ctx, j.ID); err != nil {
+	if err := c.stopAndFree(ctx, m, j.ID); err != nil {
 		// The reaper stops it once the worker answers: the job no longer
 		// runs on m, so nothing keeps its attempt there.
 		fmt.Fprintf(os.Stderr, "takt: stopping job %s on %s: %v\n", j.ID, m.Name, err)

@@ -189,6 +189,7 @@ func Attach(ctx context.Context, jobID string, attempt int, offset int64, out io
 						return res, true
 					}
 				}
+				stopLeft(dir)() // its runner is gone, not what the job started
 				return ExecResult{ExitCode: 1, InfraError: RunnerGone}, true
 			}
 		} else {

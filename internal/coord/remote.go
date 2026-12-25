@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"takt.now/takt/internal/link"
@@ -110,8 +111,13 @@ func (r remote) AttachJob(ctx context.Context, jobID string, attempt int, offset
 	return res
 }
 
-func (r remote) StopJob(ctx context.Context, jobID string) error {
-	return r.hub.Call(ctx, r.name, []string{"stop", jobID}, nil, nil, nil)
+func (r remote) StopJob(ctx context.Context, jobID string) (worker.StopResult, error) {
+	var res worker.StopResult
+	err := r.hub.Call(ctx, r.name, []string{"stop", jobID}, nil, nil, &res)
+	if err != nil && strings.HasSuffix(err.Error(), ": no result") {
+		err = nil // a worker from before StopResult: it stopped the job
+	}
+	return res, err
 }
 
 // RevokeLaunch takes an attempt's launch permission back from the worker,

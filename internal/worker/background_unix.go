@@ -66,6 +66,9 @@ func startBackground(b background, argv ...string) (pid int, err error) {
 		for _, kv := range env {
 			args = append(args, "--setenv="+kv)
 		}
+		for _, name := range ownerEnv() {
+			args = append(args, "--setenv="+name) // systemd-run has the value from us
+		}
 		// Its words reach the program as written: the manager expands "$"
 		// in a service's command line unless told not to (systemdrun).
 		flags, words := systemdrun.Service(argv)

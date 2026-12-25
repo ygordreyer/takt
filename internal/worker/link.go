@@ -431,6 +431,7 @@ func runServe() int {
 	if selfUpdate(ctx, cfg, exe, true) {
 		return 0 // the service starts the new build
 	}
+	defer stopCPUCheck()
 	serveOS(exe, ctx.Done())
 	if home, err := os.UserHomeDir(); err == nil && !standalone {
 		install.RefreshSkills(home) // an update brings its own skill

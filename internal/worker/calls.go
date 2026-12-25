@@ -33,7 +33,10 @@ func Calls(name string) map[string]link.Command {
 		// probe [fresh]: the machine as it is now; fresh reads its power
 		// settings again instead of reusing a recent reading.
 		"probe": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
-			return Probe(name, len(args) == 1 && args[0] == "fresh"), nil
+			m := Probe(name, len(args) == 1 && args[0] == "fresh")
+			m.CPUCheck = cpuCheckNow()
+			m.Readiness = append(m.Readiness, cpuNotes(m)...)
+			return m, nil
 		},
 		// start: run the ExecRequest on stdin, detached from the worker.
 		"start": func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {

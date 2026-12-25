@@ -24,6 +24,7 @@ import (
 	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/scratch"
+	"takt.now/takt/internal/selfupdate"
 	"takt.now/takt/internal/worker"
 )
 
@@ -78,7 +79,11 @@ func (c *Client) noteVersion(v string) string {
 	if v == model.BuildVersion {
 		return ""
 	}
-	return fmt.Sprintf("takt: the coordinator runs %s, this is %s", v, model.BuildVersion)
+	line := fmt.Sprintf("takt: the coordinator runs %s, this is %s", v, model.BuildVersion)
+	if selfupdate.Off() {
+		line += "; " + selfupdate.OffEnv + " is set, so install the matching build by hand"
+	}
+	return line
 }
 
 // notInGroupYet is a session that isn't in Takt's group yet (usually its

@@ -227,6 +227,8 @@ How a worker moves to the coordinator's build depends on how Takt got onto it:
 | Nix | Nothing: `nix flake update takt`, then rebuild the machine's configuration. |
 | Nothing else (a Mac without Homebrew, Windows) | Replacing itself with the coordinator's build. A release's build comes from its GitHub release and is checked against the release's signed checksums first. A machine on a release never moves to a pre-release on its own. |
 
+To keep a machine on the build you put there, set `TAKT_NO_SELF_UPDATE=1` in the environment of its services. Takt then downloads no build, asks no package manager and never replaces its own program, on a coordinator, a worker or a client. When the versions differ, the machine's card, `takt status`, `takt doctor` and the worker's log say which two versions and what to install; the CLI says it on stderr. You update every machine yourself. A coordinator with it set also serves only the builds it has: put the other platforms' builds in its `bin` folder.
+
 Takt never writes over a file a package manager owns. When a worker can't update (the repository doesn't have that version yet, the coordinator runs a pre-release and this machine doesn't read the beta repository, or nothing on the machine may run the package manager), it stays on its build, tries again within the hour, and `takt status`, `takt doctor` and the worker's log say why, with the command that updates it when there is one.
 
 `takt doctor` also warns when an older `takt` comes before the package's `/usr/bin/takt` on your `PATH`.

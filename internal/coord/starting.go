@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"takt.now/takt/internal/link"
@@ -299,6 +300,11 @@ func (c *Coordinator) fitsSomewhere(j model.Job, now time.Time) bool {
 	machines, err := c.store.ListMachines()
 	if err != nil {
 		return false
+	}
+	if grants, err := c.store.SeatGrants(); err != nil || slices.ContainsFunc(grants, func(g model.SeatGrant) bool {
+		return g.JobID == j.ID && g.Attempt == j.Attempt() && len(g.Under) > 0
+	}) {
+		return false // it runs where the job around it holds the seat
 	}
 	n := sched.EffectiveNeeds(j, nil)
 	c.mu.Lock()

@@ -43,6 +43,10 @@ type MissingProgram struct {
 // unless the machine says it has it now.
 const MissingFor = 15 * time.Minute
 
+// ExitWillNotRun says that a job never started and never will, without
+// anyone's help (cmd/takt's exitNeedsPerson).
+const ExitWillNotRun = 75
+
 // ExitNoProgram is the exit code of a job whose program no machine has.
 // Nothing of it ran. 127 is a shell's own word for it.
 const ExitNoProgram = 69

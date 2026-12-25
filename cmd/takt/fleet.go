@@ -48,6 +48,9 @@ func runFleet(stateDir string, args []string) {
 			if g.Machine != "" {
 				line += " on " + g.Machine
 			}
+			if g.UnderJob != "" {
+				line += ", under the seat of job " + g.UnderJob
+			}
 			if g.Waiting != "" {
 				line += ", which is over: " + g.Waiting
 			}

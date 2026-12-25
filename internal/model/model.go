@@ -1004,6 +1004,7 @@ type Job struct {
 	RequestedBy     string            `json:"requested_by,omitempty"` // Requesting agent/session (e.g. "Claude Code (w1:pBV)", "Antigravity")
 	SecretNames     []string          `json:"secret_names,omitempty"`
 	SealedSecrets   map[string]string `json:"-"` // In-memory only: machineName -> base64 NaCl sealed box; never persisted.
+	UnderSeat       bool              `json:"-"` // In-memory only, set by the coordinator for placement: a job that holds a seat may wait for it, so it goes first (coord/seatinside.go).
 	SealedFor       []string          `json:"-"` // In-memory only, set by the coordinator for placement: the machines holding a box of its secrets. nil places it anywhere.
 	Kind            string            `json:"kind"`
 	// Family is what its command runs and the features it needs ("bin/rails

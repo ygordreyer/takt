@@ -1062,6 +1062,8 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	}
 	if usage := done.UsageSummary(); usage != "" {
 		fmt.Fprintf(os.Stderr, "takt: %s %s (%s; %s)\n", done.ID, done.State, detail, usage)
+	} else if done.Machine == "" {
+		fmt.Fprintf(os.Stderr, "takt: %s %s (%s)\n", done.ID, done.State, detail)
 	} else {
 		fmt.Fprintf(os.Stderr, "takt: %s %s on %s in %.1fs (%s)\n",
 			done.ID, done.State, done.Where(), ranSeconds(done), detail)

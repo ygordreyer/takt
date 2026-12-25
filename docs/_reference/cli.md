@@ -1305,7 +1305,9 @@ takt exits with:
        with, so nothing was started
   75   only a person can end the job's wait (takt run and takt wait, when
        they print to no terminal). It stays queued, except in takt run
-       with --rerun before-start or never: there it will not run
+       with --rerun before-start or never: there it will not run. Also a
+       job that waits for a seat that a job it runs in holds, when it
+       can't have it: it never runs
   76   the job was interrupted: its machine failed, slept or was needed, and
        its rerun policy keeps Takt from running it again; or takt run
        stopped waiting and can't tell whether it started or still will

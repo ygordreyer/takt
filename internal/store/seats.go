@@ -13,7 +13,7 @@ import (
 
 // SeatGrants lists the seats held, oldest first.
 func (s *Store) SeatGrants() ([]model.SeatGrant, error) {
-	rows, err := s.db.Query(`SELECT job, attempt, machine, seats, granted_at, acked FROM seat_grants ORDER BY granted_at, job, attempt`)
+	rows, err := s.db.Query(`SELECT job, attempt, machine, seats, under, granted_at, acked FROM seat_grants ORDER BY granted_at, job, attempt`)
 	if err != nil {
 		return nil, err
 	}
@@ -21,13 +21,18 @@ func (s *Store) SeatGrants() ([]model.SeatGrant, error) {
 	var out []model.SeatGrant
 	for rows.Next() {
 		var g model.SeatGrant
-		var seats string
+		var seats, under string
 		var at int64
-		if err := rows.Scan(&g.JobID, &g.Attempt, &g.Machine, &seats, &at, &g.Acked); err != nil {
+		if err := rows.Scan(&g.JobID, &g.Attempt, &g.Machine, &seats, &under, &at, &g.Acked); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(seats), &g.Seats); err != nil {
 			return nil, err
+		}
+		if under != "" {
+			if err := json.Unmarshal([]byte(under), &g.Under); err != nil {
+				return nil, err
+			}
 		}
 		g.GrantedAt = time.Unix(at, 0)
 		out = append(out, g)
@@ -36,18 +41,24 @@ func (s *Store) SeatGrants() ([]model.SeatGrant, error) {
 }
 
 // StartWithSeats saves j as started together with the seats its attempt
-// holds: both or neither.
-func (s *Store) StartWithSeats(j model.Job) error {
+// holds, some of them under the seats of another attempt: both or neither.
+func (s *Store) StartWithSeats(j model.Job, under map[string]string) error {
 	seats, err := json.Marshal(j.Seats)
 	if err != nil {
 		return err
+	}
+	from := []byte{}
+	if len(under) > 0 {
+		if from, err = json.Marshal(under); err != nil {
+			return err
+		}
 	}
 	return s.durably(func(x execer) error {
 		if _, err := x.Exec(`BEGIN IMMEDIATE`); err != nil {
 			return err
 		}
-		_, err := x.Exec(`INSERT INTO seat_grants(job, attempt, machine, seats, granted_at) VALUES(?,?,?,?,?)`,
-			j.ID, j.Attempt(), j.Machine, string(seats), time.Now().Unix())
+		_, err := x.Exec(`INSERT INTO seat_grants(job, attempt, machine, seats, under, granted_at) VALUES(?,?,?,?,?,?)`,
+			j.ID, j.Attempt(), j.Machine, string(seats), string(from), time.Now().Unix())
 		if err == nil {
 			err = saveJob(x, j)
 		}

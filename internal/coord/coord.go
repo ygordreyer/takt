@@ -121,6 +121,8 @@ type Coordinator struct {
 	uploadsMu           sync.Mutex
 	uploads             map[*upload]bool // snapshots arriving now
 	mu                  sync.Mutex
+	borrows             map[string]borrower             // job -> the seats it gets from a job it runs in, from the last tick (seatinside.go)
+	stuckInside         map[string]bool                 // jobs waiting for room that only jobs waiting for them could make, from the last tick
 	held                map[string]string               // job -> why it waits for a machine being woken, from the last tick
 	wakeSince           map[string]time.Time            // when Takt began waking an asleep machine for work
 	wokeFor             map[string]map[string]time.Time // machine -> queued job Takt woke it for -> when
@@ -790,6 +792,9 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	// The key is always the coordinator's own (dedupe.go): one a client
 	// sent could attach a job to a run of other code.
 	j.DedupeKey = dedupeKey(j)
+	if len(j.Seats) > 0 && len(j.InsideJobs) > 0 {
+		j.DedupeKey = "" // the run it shared might wait for the job it runs in
+	}
 	if err := refusePin(machines, j); err != nil {
 		return j, err
 	}
@@ -977,7 +982,7 @@ func (c *Coordinator) scheduleTick() {
 		placeable = append(placeable, j)
 	}
 	c.askToolsForLocked(machines, placeable)
-	realQueued, seatless := c.waitForSeatsLocked(placeable)
+	realQueued, seatless := c.waitForSeatsLocked(placeable, machines, history)
 	promise(memory, realQueued, history)
 
 	now := time.Now()
@@ -1066,6 +1071,7 @@ func (c *Coordinator) scheduleTick() {
 			unplaced = append(unplaced, j)
 		}
 	}
+	c.noteStuckInsideLocked(slices.DeleteFunc(slices.Clone(placeable), func(j model.Job) bool { return started[j.ID] }), running)
 	c.powerTickForLocked(machines, running, unplaced, history, now, wakeTargets)
 	drained := c.removeDrainedLocked(machines, running)
 	shed := c.shedForMemoryLocked(machines, running, now)
@@ -1997,6 +2003,7 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 	c.mu.Lock()
 	c.sealedForLocked(queued) // their wait reasons name machines without their secrets
 	draining := c.draining
+	borrows, stuckInside := maps.Clone(c.borrows), maps.Clone(c.stuckInside)
 	held := make(map[string]string, len(c.held))
 	for k, v := range c.held {
 		held[k] = v
@@ -2072,9 +2079,13 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 			queued[i].WaitReason, queued[i].WaitShort = queued[i].Reason, "Shares the run of job "+queued[i].AttachedTo
 			continue
 		}
-		w := waitWordsFor(queued[i], ms, usageByMachine, held[queued[i].ID], history, draining, now)
+		waits := queued[i]
+		if b := borrows[waits.ID]; b.machine != "" {
+			waits = b.pin(waits)
+		}
+		w := waitWordsFor(waits, ms, usageByMachine, held[queued[i].ID], history, draining, now)
 		queued[i].WaitReason, queued[i].WaitRoom, queued[i].WaitShort = w.why, w.room, w.short
-		queued[i].WaitsOn, queued[i].WaitNeedsPerson = w.wontWake, w.person
+		queued[i].WaitsOn, queued[i].WaitNeedsPerson = w.wontWake, w.person || stuckInside[queued[i].ID]
 		// What it will reserve, which a learned size can make more or
 		// less than it asked: the queue shows this, beside its reason.
 		queued[i].ReservedMemMB, queued[i].ReservedCores = w.n.MemMB, w.n.Cores

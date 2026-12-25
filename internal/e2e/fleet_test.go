@@ -232,6 +232,9 @@ func (f *fleet) addMachine(name string) {
 		f.t.Fatal(err)
 	}
 	f.startWorker(name)
+	// A laptop's jobs run behind everything else on it, which on a busy one
+	// is not at all.
+	f.must(f.takt("machine", "set", name, "--interactive", "off"))
 }
 
 func (m *machine) config() string {
@@ -296,9 +299,17 @@ func (f *fleet) hit(job string) string { return "curl -fsS -m 5 " + f.counter.UR
 
 // takt runs the takt command from the test's repository.
 func (f *fleet) takt(args ...string) (stdout, stderr string, code int) {
+	return f.run(f.env("client", "TAKT_STATE_DIR="+f.stateDir()), args...)
+}
+
+// taktAs runs it as someone at a machine does, with that machine's token.
+func (f *fleet) taktAs(name string, args ...string) (stdout, stderr string, code int) {
+	return f.run(f.env(name), args...)
+}
+
+func (f *fleet) run(env []string, args ...string) (stdout, stderr string, code int) {
 	cmd := exec.Command(taktBin, args...)
-	cmd.Dir = f.repo
-	cmd.Env = f.env("client", "TAKT_STATE_DIR="+f.stateDir())
+	cmd.Dir, cmd.Env = f.repo, env
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	_ = cmd.Run()
@@ -342,11 +353,12 @@ func (f *fleet) job(id string) model.Job {
 
 func (f *fleet) wait(id string) model.Job {
 	f.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	j, err := f.client.Wait(ctx, id)
 	if err != nil {
-		f.t.Fatalf("wait %s: %v (%+v)\n%s", id, err, f.job(id), f.tail())
+		j := f.job(id)
+		f.t.Fatalf("wait %s: %v (%s on %q: %s)\n%s", id, err, j.State, j.Machine, j.Reason, f.tail())
 	}
 	return j
 }

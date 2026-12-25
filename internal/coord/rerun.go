@@ -139,6 +139,9 @@ func (c *Coordinator) interrupt(j model.Job, m model.Machine, why, proof string,
 	reason := fmt.Sprintf("%s; not run again: %s", why, proof)
 	appendJobLog(j.LogPath, "interrupted: "+reason)
 	fmt.Fprintf(os.Stderr, "takt: job %s interrupted: %s\n", j.ID, reason)
+	c.mu.Lock()
+	c.holdRoomLocked(j)
+	c.mu.Unlock()
 	c.finishJob(j.ID, model.StateInterrupted, model.ExitJobInterrupted, peakMemMB, 0, 0, reason, "interrupted", m)
 	c.mu.Lock()
 	if cancel, ok := c.cancels[j.ID]; ok {

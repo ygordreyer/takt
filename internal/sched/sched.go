@@ -28,6 +28,9 @@ type Snapshot struct {
 	// WarmImages maps a registry repository to the machines that hold its
 	// newest build (model.Job.BuiltImageRepo), from the images table.
 	WarmImages map[string]map[string]bool
+	// SlotMemMB is what an unknown command is promised under the held
+	// memory policy: small jobs go where they leave room for most of those.
+	SlotMemMB int
 }
 
 type ActionKind string
@@ -48,6 +51,7 @@ type Action struct {
 	GrantedCores int // Elastic core grant (<= asked cores); 0 means EffectiveNeeds.Cores
 	ClampMemMB   int // Set when the job asked more memory than any eligible machine can give
 	ClampNote    string
+	HoldMemMB    int    // the memory it is promised until it exits (held policy)
 	Reason       string // a wait's why; a start's note when it runs in a VM a native machine wouldn't need
 }
 
@@ -411,7 +415,7 @@ func EffectiveNeeds(j model.Job, history map[string]model.HistoryStats) model.Ne
 	}
 	n.TypicalMemMB = min(ordinaryMemMB(j, history, n), n.MemMB)
 	n.GPUForecastMB, n.GPUForecastGuess = gpuForecastMB(j, history)
-	return n
+	return holdNeeds(j, n)
 }
 
 // MinTypicalMemMB is the least an ordinary run counts for.
@@ -588,7 +592,7 @@ func OffState(m model.Machine, now time.Time) string {
 // awakeAs is m as it will be once woken: online, idle, with no stale live readings.
 func awakeAs(m model.Machine) model.Machine {
 	m.Online, m.AsleepSince = true, time.Time{}
-	m.CPUUsePct, m.MemAvailMB, m.MemPSI = 0, 0, 0
+	m.CPUUsePct, m.MemAvailMB, m.MemUnusedMB, m.CommitAvailMB, m.MemPSI = 0, 0, 0, 0, 0
 	m.GPUs = slices.Clone(m.GPUs)
 	for i := range m.GPUs {
 		m.GPUs[i].MemUsedMB = 0
@@ -630,6 +634,7 @@ func Plan(snap Snapshot) []Action {
 	// don't take GPU memory there, or small ones arriving one after the
 	// other would keep a bigger one waiting for good.
 	gpuHeld := map[string]bool{}
+	kept := keptRoom{snap: snap}
 
 	var actions []Action
 	for _, j := range queued {
@@ -645,13 +650,13 @@ func Plan(snap Snapshot) []Action {
 			grantedCores int
 		}
 		var candidates []cand
-		takesGPU := func(m model.Machine) bool { return gpuHeld[m.Name] && gpuAskMB(m, n) > 0 }
+		takesKept := func(m model.Machine) bool { return gpuHeld[m.Name] && gpuAskMB(m, n) > 0 || kept.from(m, n) }
 		// Try a regular worker even at an elastic grant before paying for
 		// overflow. Image locality only breaks ties inside the chosen pool.
 		pool := regular
 		for pass := 0; pass < 2; pass++ {
 			for _, m := range pool {
-				if !takesGPU(m) && MachineFitsNow(m, used[m.Name], j, n, now) {
+				if !takesKept(m) && MachineFitsNow(m, used[m.Name], j, n, now) {
 					candidates = append(candidates, cand{m: m, grantedCores: n.Cores})
 				}
 			}
@@ -659,7 +664,7 @@ func Plan(snap Snapshot) []Action {
 				minCores := (n.Cores + 1) / 2
 				for _, m := range pool {
 					freeCores := bookableCores(m) - used[m.Name].Cores
-					if freeCores < minCores || takesGPU(m) {
+					if freeCores < minCores || takesKept(m) {
 						continue
 					}
 					elastic := n
@@ -686,10 +691,14 @@ func Plan(snap Snapshot) []Action {
 					}
 				}
 			}
+			keptWhy := kept.why(used, j, n, now)
+			kept.keep(used, j, n, now)
 			// Waits. An asleep machine it fits on is woken by the coordinator.
 			if w := wakeFor(snap, j, n, waking, now); w != "" && !j.Here {
 				waking[w] = waking[w].add(machines[w], j, n, n.Cores)
 				actions = append(actions, Action{Kind: ActionWait, JobID: j.ID, Machine: w, Reason: "waking " + w + " (no awake machine has room)"})
+			} else if keptWhy != "" {
+				actions = append(actions, Action{Kind: ActionWait, JobID: j.ID, Reason: keptWhy})
 			}
 			continue
 		}
@@ -718,6 +727,9 @@ func Plan(snap Snapshot) []Action {
 			}
 			if av, bv := inAvoidableVM(a.m, j), inAvoidableVM(b.m, j); av != bv {
 				return !av
+			}
+			if al, bl := slotsLost(a.m, used[a.m.Name], n.MemMB, snap.SlotMemMB), slotsLost(b.m, used[b.m.Name], n.MemMB, snap.SlotMemMB); al != bl {
+				return al < bl
 			}
 			as := math.Round(100 * spreadScore(a.m, used[a.m.Name], a.grantedCores, n.MemMB))
 			bs := math.Round(100 * spreadScore(b.m, used[b.m.Name], b.grantedCores, n.MemMB))
@@ -783,6 +795,9 @@ func Plan(snap Snapshot) []Action {
 			Machine:      best.m.Name,
 			GrantedCores: best.grantedCores,
 		}
+		if j.HoldMemMB > 0 {
+			start.HoldMemMB = n.MemMB
+		}
 		if clampNote != "" {
 			start.ClampMemMB = n.MemMB
 			start.ClampNote = clampNote
@@ -795,6 +810,7 @@ func Plan(snap Snapshot) []Action {
 		u := used[best.m.Name].add(best.m, j, n, best.grantedCores)
 		u.fresh += best.grantedCores
 		used[best.m.Name] = u
+		kept.started(best.m.Name, n)
 	}
 
 	return actions

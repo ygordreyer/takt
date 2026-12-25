@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,9 @@ import (
 // places it wherever there is room, as it does for `takt run -- <cmd>`.
 type Job struct {
 	Isolation  string
+	Rerun      string // always, before-start or never
+	Labels     []string
+	Seats      map[string]int
 	Name       string
 	Run        string
 	RunsOn     []string // needs, never machines: darwin, xcode, cuda, vaapi, arm64...
@@ -382,6 +386,26 @@ func (p *ymlParser) job(name string, n *yaml.Node) (Job, error) {
 			if err == nil && j.Isolation != "auto" && j.Isolation != "native" && j.Isolation != "isolated" && j.Isolation != "sandbox" {
 				return j, p.errf(v, key, "expected auto, native, isolated or sandbox")
 			}
+		case "rerun":
+			if j.Rerun, err = p.str(v, key); err == nil {
+				if _, perr := model.ParseRerun(j.Rerun); perr != nil {
+					err = p.errf(v, key, "%v", perr)
+				}
+			}
+		case "labels":
+			if j.Labels, err = p.list(v, key); err == nil {
+				if _, perr := model.ParseLabels(j.Labels...); perr != nil {
+					err = p.errf(v, key, "%v", perr)
+				}
+			}
+		case "seats":
+			var list []string
+			if list, err = p.list(v, key); err == nil {
+				var perr error
+				if j.Seats, perr = model.ParseSeats(list...); perr != nil {
+					err = p.errf(v, key, "%v", perr)
+				}
+			}
 		case "runs-on":
 			j.RunsOn, err = p.list(v, key)
 			for _, l := range j.RunsOn {
@@ -516,6 +540,13 @@ func (p *ymlParser) env(n *yaml.Node, key string) (map[string]string, error) {
 func (nj Job) Apply(j *model.Job) {
 	if j.Isolation == "" {
 		j.Isolation = nj.Isolation
+	}
+	if j.Rerun == "" {
+		j.Rerun = nj.Rerun
+	}
+	j.Labels = append(slices.Clone(j.Labels), nj.Labels...)
+	if len(j.Seats) == 0 {
+		j.Seats = nj.Seats
 	}
 	j.NamedJob = nj.Name
 	if j.Command == "" {

@@ -85,12 +85,15 @@ func SocketPath(stateDir string) string {
 
 type Coordinator struct {
 	capabilityLog     io.Writer
-	membershipMu      sync.Mutex // serialize worker replacement with removal
-	upgrading         sync.Map   // worker name -> deadline for a package install across a restart
-	capabilitiesSends sync.Map   // machine name -> *sync.Mutex: one settings send at a time
-	interactiveSends  sync.Map   // machine name -> *sync.Mutex: one Interactive update at a time
-	shipTurns         sync.Map   // repo ID and machine name -> chan struct{}: one bundle to a machine at a time
-	win               *winLeases // the Windows image's build lease (windows.go)
+	membershipMu      sync.Mutex                                       // serialize worker replacement with removal
+	upgrading         sync.Map                                         // worker name -> deadline for a package install across a restart
+	seatAsk           map[string]seatQuestion                          // attempt key -> when its machine is asked again (seats.go)
+	goneFn            func(model.SeatGrant) (worker.GoneResult, error) // test hook for the gone call
+	labelSends        sync.Map                                         // machine name -> *sync.Mutex: one accept list send at a time
+	capabilitiesSends sync.Map                                         // machine name -> *sync.Mutex: one settings send at a time
+	interactiveSends  sync.Map                                         // machine name -> *sync.Mutex: one Interactive update at a time
+	shipTurns         sync.Map                                         // repo ID and machine name -> chan struct{}: one bundle to a machine at a time
+	win               *winLeases                                       // the Windows image's build lease (windows.go)
 	winOnce           sync.Once
 	stateDir          string
 	memPolicyMu       sync.Mutex
@@ -122,30 +125,32 @@ type Coordinator struct {
 	connectedAt         map[string]time.Time            // when a machine's worker last dialed in
 	sawFresh            map[string]bool                 // a scheduling pass ran with the probe from after it dialed in
 	cancels             map[string]context.CancelFunc
-	runDone             map[string]chan struct{}                            // job attempt -> closed when the goroutine running it returns
-	requeueing          map[string]string                                   // job -> why it waits: its stopped machine is still ending its last run
-	shedAt              map[string]time.Time                                // machine -> when Takt last sent a job back from it to free memory
-	stopFn              func(m model.Machine, jobID string)                 // tests replace stopping a job on a worker
-	stopWinVMFn         func(host model.Machine, jobID string, attempt int) // tests replace destroying a Windows job's VM
-	waiters             map[string][]chan model.Job
-	sealedSecrets       map[string]map[string]string
-	interactiveFn       func(ctx context.Context, m model.Machine, on bool) error // tests replace applying Interactive mode on a machine
-	capabilitiesFn      func(ctx context.Context, m model.Machine, caps worker.Capabilities) error
-	draining            bool
-	pairs               pairings // machines asking to join through the installer (pair.go)
-	tunnels             tunnels  // reverse SSH tunnels to machines that can't reach this one (tunnel.go)
-	drainGen            int      // which drain draining belongs to, so an old one's timer lifts nothing newer
-	stopping            bool
-	startedAt           time.Time
-	reapInterval        time.Duration
-	reapFn              func(ctx context.Context, m model.Machine, keep []string, grace time.Duration) ([]string, error)
-	probing             map[string]bool                                                   // machines with a probe under way
-	linkDroppedAt       map[string]time.Time                                              // when markOffline last saw each machine's link drop
-	probeFn             func(ctx context.Context, m model.Machine) (model.Machine, error) // tests replace probing a worker
-	telemetryLatest     map[string]*model.MachineTelemetry
-	telemetryHist       map[string][]model.TelemetryPoint
-	tickCh              chan struct{}
-	stopCh              chan struct{}
+	runDone             map[string]chan struct{}                                              // job attempt -> closed when the goroutine running it returns
+	requeueing          map[string]string                                                     // job -> why it waits: its stopped machine is still ending its last run
+	shedAt              map[string]time.Time                                                  // machine -> when Takt last sent a job back from it to free memory
+	stopFn              func(m model.Machine, jobID string)                                   // tests replace stopping a job on a worker
+	revokeFn            func(machine, jobID string, attempt int) (worker.RevokeResult, error) // tests replace asking a worker
+
+	stopWinVMFn     func(host model.Machine, jobID string, attempt int) // tests replace destroying a Windows job's VM
+	waiters         map[string][]chan model.Job
+	sealedSecrets   map[string]map[string]string
+	interactiveFn   func(ctx context.Context, m model.Machine, on bool) error // tests replace applying Interactive mode on a machine
+	capabilitiesFn  func(ctx context.Context, m model.Machine, caps worker.Capabilities) error
+	draining        bool
+	pairs           pairings // machines asking to join through the installer (pair.go)
+	tunnels         tunnels  // reverse SSH tunnels to machines that can't reach this one (tunnel.go)
+	drainGen        int      // which drain draining belongs to, so an old one's timer lifts nothing newer
+	stopping        bool
+	startedAt       time.Time
+	reapInterval    time.Duration
+	reapFn          func(ctx context.Context, m model.Machine, keep []string, grace time.Duration) ([]string, error)
+	probing         map[string]bool                                                   // machines with a probe under way
+	linkDroppedAt   map[string]time.Time                                              // when markOffline last saw each machine's link drop
+	probeFn         func(ctx context.Context, m model.Machine) (model.Machine, error) // tests replace probing a worker
+	telemetryLatest map[string]*model.MachineTelemetry
+	telemetryHist   map[string][]model.TelemetryPoint
+	tickCh          chan struct{}
+	stopCh          chan struct{}
 }
 
 func New(cfg Config) (*Coordinator, error) {
@@ -170,6 +175,7 @@ func New(cfg Config) (*Coordinator, error) {
 		id:              CoordinatorID(cfg.StateDir),
 		logsDir:         logsDir,
 		store:           st,
+		seatAsk:         map[string]seatQuestion{},
 		cancels:         map[string]context.CancelFunc{},
 		runDone:         map[string]chan struct{}{},
 		requeueing:      map[string]string{},
@@ -503,6 +509,18 @@ func (c *Coordinator) StartLoops() {
 			}
 		}
 	}()
+	go func() {
+		t := time.NewTicker(seatSettleEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-c.stopCh:
+				return
+			case <-t.C:
+				c.settleSeats()
+			}
+		}
+	}()
 	if c.reapInterval > 0 {
 		go func() {
 			t := time.NewTicker(c.reapInterval)
@@ -603,6 +621,7 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 		}
 		lidChanged := false
 		if cur, ok, _ := c.store.GetMachine(m.Name); ok {
+			c.settleAcceptLabels(cur, updated.AcceptLabels, updated.ChecksLabels) // before it shows online
 			keepCoordinatorFields(&updated, cur)
 			// Its lid, as its worker says it now (an older worker never
 			// says closed): this catches a lid report that never arrived.
@@ -730,6 +749,18 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	}
 	machines, localOnly, err := submissionMachines(machines, j.Submitter, &j)
 	if err != nil {
+		return j, err
+	}
+	if err := c.resolveRerun(&j); err != nil {
+		return j, err
+	}
+	if j.Labels, err = model.ParseLabels(j.Labels...); err != nil {
+		return j, err
+	}
+	if machines, err = refuseByLabels(machines, j); err != nil {
+		return j, err
+	}
+	if err := c.checkSeats(j); err != nil {
 		return j, err
 	}
 	if err := placeByNeeds(&j, c.selfName()); err != nil {
@@ -927,7 +958,7 @@ func (c *Coordinator) scheduleTick() {
 		}
 		placeable = append(placeable, j)
 	}
-	realQueued = placeable
+	realQueued, seatless := c.waitForSeatsLocked(placeable)
 	promise(memory, realQueued, history)
 
 	now := time.Now()
@@ -954,6 +985,9 @@ func (c *Coordinator) scheduleTick() {
 	wakeTargets := map[string]string{}
 	c.held = map[string]string{}
 	for id, why := range c.requeueing {
+		c.held[id] = why
+	}
+	for id, why := range seatless {
 		c.held[id] = why
 	}
 	for _, act := range actions {
@@ -991,7 +1025,10 @@ func (c *Coordinator) scheduleTick() {
 				fmt.Fprintf(os.Stderr, "takt: job %s %s\n", j.ID, act.Reason)
 			}
 			j.StartedAt = now
-			_ = c.store.SaveJob(j)
+			if why := c.startLocked(j); why != "" {
+				c.held[j.ID] = why
+				continue
+			}
 			toLaunch = append(toLaunch, struct {
 				job model.Job
 				m   model.Machine
@@ -1217,6 +1254,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		Container:     j.Container,
 		CanaryVersion: j.Canary,
 		Owner:         c.id,
+		HoldsSeat:     len(j.Seats) > 0,
 		Interactive:   m.InteractiveMode(),
 		ForwardPorts:  j.ForwardPorts,
 	}
@@ -1227,10 +1265,14 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 	if j.RepoID != "" {
 		req.RemoteGitURL = filepath.Join(c.stateDir, "repos", j.RepoID+".git")
 	}
+	if err := c.admitted(m, j); err != nil {
+		c.notAdmitted(j, m, logFile, err)
+		return
+	}
 	if j.Canary != "" {
 		// The staged build runs this job; without it the job must fail, never
 		// quietly run the live build.
-		if err := c.fetchCanary(ctx, m, j.Canary); err != nil {
+		if err := c.fetchCanary(ctx, m, j.Canary, j.Labels); err != nil {
 			if link.LinkFailed(err) {
 				c.requeueForLink(j, m, logFile, err)
 				return
@@ -1274,7 +1316,14 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		// starts, rather than wait for the reaper to find it.
 		c.stopAttemptOn(ctx, m, j)
 	}
-	if err := c.remoteFor(m).StartDetachedJob(ctx, req); err != nil {
+	if err := c.admitted(m, j); err != nil { // its files took a while
+		c.notAdmitted(j, m, logFile, err)
+		return
+	}
+	if !c.grantLaunch(&j, m, m.Name, false) {
+		return
+	}
+	if err := c.remoteForJob(m, j).StartDetachedJob(ctx, req); err != nil {
 		if ctx.Err() != nil {
 			c.stopIfOver(j, m) // the request may have reached the worker
 		}
@@ -1284,6 +1333,10 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		}
 		c.handleInfraFailure(j, m, err.Error(), 0)
 		return
+	}
+	c.launchTaken(&j)
+	if len(j.Seats) > 0 {
+		_ = c.store.SeatAcked(j.ID, j.Attempt())
 	}
 	_ = logFile.Close()
 	c.attachAndFinish(j, m, 0, capMem)
@@ -1315,6 +1368,10 @@ func (c *Coordinator) requeueForLink(j model.Job, m model.Machine, logFile io.Wr
 	}
 	if c.isStopping() {
 		return // the next coordinator starts it again
+	}
+	if ok, proof := c.mayRunAgain(&cur, LinkReattachWait); !ok {
+		c.interrupt(cur, host, fmt.Sprintf("the link to %s failed as the job was starting (%v)", host.Name, err), proof, 0)
+		return
 	}
 	now := time.Now()
 	if cur.LinkFailedSince.IsZero() || now.Sub(cur.LinkFailedSince) > LinkReattachWait {
@@ -1585,6 +1642,10 @@ func (c *Coordinator) handleMemoryCapOOM(j model.Job, m model.Machine, capMemMB,
 	bumped = c.largestPlaceable(machines, j, bumped, capMemMB, now)
 
 	stopped := worker.CapStopped(reason)
+	if ok, proof := c.mayRunAgain(&j, 0); !ok {
+		c.interrupt(j, m, stopped, proof, observed)
+		return
+	}
 	say := func(line string) {
 		if logFile != nil {
 			_, _ = fmt.Fprintf(logFile, "\ntakt: %s\n", line)
@@ -1628,7 +1689,18 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 		c.finishJob(j.ID, model.StateLost, 1, peakMemMB, 0, 0, reason, "", m)
 		return
 	}
-	if strings.HasPrefix(reason, worker.MovedRequeue) {
+	if ok, proof := c.mayRunAgain(&j, 0); !ok {
+		c.interrupt(j, m, "infra failure: "+reason, proof, peakMemMB)
+		return
+	}
+	// A run-once job proven not to have started goes back to the queue: the
+	// coordinator took its attempt back, or stopped before sending it.
+	unstarted := worker.IsLaunchVoid(reason)
+	if j.RunsOnce() && reason == worker.RunnerGone && j.Retries < 1 {
+		unstarted = true
+		j.Retries++
+	}
+	if unstarted || strings.HasPrefix(reason, worker.MovedRequeue) {
 		attempt := j.Attempt()
 		backToQueue(&j) // a new attempt, with no failure or retry counted
 		j.Reason = reason
@@ -2108,6 +2180,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 	mux.HandleFunc("GET /status", withVersion(func(w http.ResponseWriter, r *http.Request) {
 		st, err := c.Status()
 		st.Admin = !c.submitOff(clientMachine(r))
+		c.hideUnknown(&st, clientMachine(r))
 		writeJSON(w, st, err)
 	}))
 	mux.HandleFunc("GET /machines", withVersion(func(w http.ResponseWriter, r *http.Request) {
@@ -2280,6 +2353,9 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			// Submit: whether commands on it may send jobs to other
 			// machines. Never from a machine that has it off.
 			Submit *bool `json:"submit"`
+			// AcceptLabels: the labels of the jobs it takes, none for every
+			// job. Never from a machine that isn't trusted, itself included.
+			AcceptLabels *[]string `json:"accept_labels"`
 			// MCP names the agent session that asks, for the log line.
 			MCP string `json:"mcp"`
 		}
@@ -2293,6 +2369,10 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		}
 		if asker := clientMachine(r); in.Submit != nil && c.submitOff(asker) {
 			http.Error(w, fmt.Sprintf("%s can't make itself trusted. %s", asker, submitFix(asker)), http.StatusForbidden)
+			return
+		}
+		if asker := clientMachine(r); in.AcceptLabels != nil && c.submitOff(asker) {
+			http.Error(w, fmt.Sprintf("%s can't change which jobs a machine accepts: it isn't trusted. %s", asker, submitFix(asker)), http.StatusForbidden)
 			return
 		}
 		from := "the CLI or MCP"
@@ -2311,6 +2391,9 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		}
 		if in.Submit != nil && err == nil {
 			err = c.SetSubmit(r.PathValue("name"), *in.Submit, from)
+		}
+		if in.AcceptLabels != nil && err == nil {
+			err = c.SetAcceptLabels(r.PathValue("name"), *in.AcceptLabels, from)
 		}
 		if in.AutoSleepAfterSec != nil && err == nil {
 			err = c.SetAutoSleepAfter(r.PathValue("name"), time.Duration(*in.AutoSleepAfterSec)*time.Second, from)
@@ -2345,7 +2428,10 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		if j.Submitter != "" {
 			j.SubmitterPID = 0
 		}
-		out, err := c.Submit(j)
+		out, again, err := c.alreadySubmitted(j)
+		if err == nil && !again {
+			out, err = c.Submit(j)
+		}
 		writeJSON(w, out, err)
 	}))
 	mux.HandleFunc("POST /drain", withVersion(admin(func(w http.ResponseWriter, r *http.Request) {
@@ -2379,7 +2465,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		c.liftDrain(gen, "takt drain --cancel")
 		writeJSON(w, map[string]string{"status": "running"}, nil)
 	})))
-	mux.HandleFunc("GET /jobs/{id}/wait", withVersion(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /jobs/{id}/wait", withVersion(c.onlyKnown(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		j, err := c.Wait(r.Context(), id)
 		if err != nil && r.Context().Err() != nil {
@@ -2409,10 +2495,10 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			return
 		}
 		writeJSON(w, j, err)
-	}))
-	mux.HandleFunc("GET /jobs/{id}/artifacts", withVersion(c.serveArtifacts))
+	})))
+	mux.HandleFunc("GET /jobs/{id}/artifacts", withVersion(c.onlyKnown(c.serveArtifacts)))
 	mux.HandleFunc("DELETE /jobs/{id}/artifacts", withVersion(c.serveArtifacts))
-	mux.HandleFunc("GET /jobs/{id}/logs", withVersion(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /jobs/{id}/logs", withVersion(c.onlyKnown(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("follow") != "" {
 			offset, _ := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
 			c.followLog(w, r, r.PathValue("id"), max(offset, 0))
@@ -2429,7 +2515,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		}
 		defer f.Close()
 		_, _ = io.Copy(w, f)
-	}))
+	})))
 	c.addForwardRoutes(mux, withVersion)
 	mux.HandleFunc("POST /jobs/{id}/cancel", withVersion(func(w http.ResponseWriter, r *http.Request) {
 		reason := "cancelled by user"

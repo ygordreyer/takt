@@ -94,6 +94,15 @@ CREATE TABLE IF NOT EXISTS fleet_settings (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS seat_grants (
+	job TEXT NOT NULL,
+	attempt INTEGER NOT NULL,
+	machine TEXT NOT NULL,
+	seats TEXT NOT NULL,
+	granted_at INTEGER NOT NULL,
+	acked INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (job, attempt)
+);
 CREATE TABLE IF NOT EXISTS machine_order (
 	name TEXT PRIMARY KEY,
 	pos INTEGER NOT NULL
@@ -149,6 +158,8 @@ func (s *Store) writeMachine(m model.Machine, rename, existing bool) error {
 		   WHEN ?3 THEN excluded.data
 		   ELSE json_patch(excluded.data,json_object(
              'submit_off', machines.data -> 'submit_off',
+             'accept_labels', machines.data -> 'accept_labels',
+             'accept_labels_set', machines.data -> 'accept_labels_set',
              'command_power', machines.data -> 'command_power',
              '_wake', machines.data -> '_wake',
              '_sleep', machines.data -> '_sleep',
@@ -178,6 +189,7 @@ func (s *Store) RenameMachine(from, to string) error {
 	for _, stmt := range []string{
 		`UPDATE jobs SET machine = ?2, data = json_set(data, '$.machine', ?2) WHERE machine = ?1`,
 		`UPDATE job_history SET machine = ?2 WHERE machine = ?1`,
+		`UPDATE seat_grants SET machine = ?2 WHERE machine = ?1`,
 		// Merge image rows both names hold. "AND true" keeps SQLite from
 		// reading ON CONFLICT as a join's ON.
 		`INSERT INTO images(repo, tag, machine, pushed, used_at) SELECT repo, tag, ?2, pushed, used_at FROM images WHERE machine = ?1 AND true
@@ -209,6 +221,9 @@ func (s *Store) RenameMachine(from, to string) error {
 	cur.WindowsVMs, cur.MacOSVMs, cur.LinuxVM = old.WindowsVMs, old.MacOSVMs, old.LinuxVM
 	cur.MacNative = old.MacNative
 	cur.SubmitOff = old.SubmitOff
+	if old.AcceptLabelsSet { // else its worker's own list, if it has one, stands
+		cur.AcceptLabels, cur.AcceptLabelsSet = old.AcceptLabels, true
+	}
 	return s.writeMachine(cur, true, false)
 }
 
@@ -331,7 +346,9 @@ func decodeMachine(raw string) (model.Machine, error) {
 	return m, nil
 }
 
-func (s *Store) SaveJob(j model.Job) error {
+func (s *Store) SaveJob(j model.Job) error { return saveJob(s.db, j) }
+
+func saveJob(db execer, j model.Job) error {
 	raw, err := json.Marshal(j)
 	if err != nil {
 		return err
@@ -340,7 +357,7 @@ func (s *Store) SaveJob(j model.Job) error {
 	if !j.EndedAt.IsZero() {
 		ended = j.EndedAt.Unix()
 	}
-	_, err = s.db.Exec(
+	_, err = db.Exec(
 		`INSERT INTO jobs(id, state, priority, group_id, dedupe_key, machine, created_at, ended_at, data)
 		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET

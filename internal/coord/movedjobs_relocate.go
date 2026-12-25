@@ -12,7 +12,7 @@ import (
 // moved into the system install by takt setup) keeps its database's old
 // paths, and a job attached again or read back would find no log there.
 func (c *Coordinator) relocateLogs() {
-	jobs, err := c.store.ListJobsByStates(model.StateQueued, model.StateRunning, model.StateDone, model.StateFailed, model.StateCancelled, model.StateLost)
+	jobs, err := c.store.ListJobsByStates(model.StateQueued, model.StateRunning, model.StateDone, model.StateFailed, model.StateCancelled, model.StateLost, model.StateInterrupted)
 	if err != nil {
 		return
 	}

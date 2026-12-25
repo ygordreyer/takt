@@ -7,12 +7,21 @@ import (
 	"strings"
 
 	"takt.now/takt/internal/coord"
+	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/sched"
 )
 
 // runFleet shows or changes the settings that hold for the whole fleet.
 func runFleet(stateDir string, args []string) {
 	client := coord.NewClient(stateDir)
+	if len(args) > 0 && args[0] == "free-seat" {
+		id := oneArg("fleet free-seat", args[1:], "name the job that holds it (takt fleet lists them)")
+		if err := client.FreeSeat(context.Background(), id); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("takt: job %s holds no seat any more\n", id)
+		return
+	}
 	if len(args) == 0 || args[0] != "set" {
 		fs := newFlags("fleet")
 		asJSON := defineJSONFlag(fs)
@@ -22,11 +31,28 @@ func runFleet(stateDir string, args []string) {
 		if err != nil {
 			fatal(err)
 		}
+		held, err := client.SeatHolders(context.Background())
+		if err != nil {
+			fatal(err)
+		}
 		if *asJSON {
-			printJSON(s)
+			printJSON(struct {
+				coord.FleetSettings
+				SeatsHeld []model.SeatGrant `json:"seats_held"`
+			}{s, held})
 			return
 		}
 		printFleet(s)
+		for _, g := range held {
+			line := fmt.Sprintf("  %s held by %s", model.SeatWords(g.Seats), g.JobID)
+			if g.Machine != "" {
+				line += " on " + g.Machine
+			}
+			if g.Waiting != "" {
+				line += ", which is over: " + g.Waiting
+			}
+			fmt.Println(line)
+		}
 		return
 	}
 	fs := newFlags("fleet set")
@@ -37,7 +63,14 @@ func runFleet(stateDir string, args []string) {
 	asked := false
 	fs.Visit(func(f *flag.Flag) {
 		asked = true
-		o.memory.change(f.Name, &ch.MemorySettingsChange)
+		switch f.Name {
+		case "rerun-default":
+			ch.RerunDefault = o.rerunDefault
+		case "seats":
+			ch.Seats = o.seats
+		default:
+			o.memory.change(f.Name, &ch.MemorySettingsChange)
+		}
 	})
 	if !asked {
 		fatal(usageErr("fleet set", "say what to change"))
@@ -50,6 +83,15 @@ func runFleet(stateDir string, args []string) {
 }
 
 func printFleet(s coord.FleetSettings) {
+	rerun := s.RerunDefault
+	if rerun == "" {
+		rerun = model.RerunAlways + " (Takt's own)"
+	}
+	seats := model.SeatWords(s.Seats)
+	if seats == "" {
+		seats = "none"
+	}
+	fmt.Printf("%-15s %s\n%-15s %s\n", "rerun-default", rerun, "seats", seats)
 	printMemorySettings(s.MemorySettings)
 }
 

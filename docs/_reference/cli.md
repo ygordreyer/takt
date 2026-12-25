@@ -119,6 +119,17 @@ What the job needs:
                       idle. A P2 or P3 job that waits 30 minutes moves up
                       one class
   --timeout SECONDS   Stop it after this many seconds (default 3600)
+  --rerun POLICY      When Takt may run it again after its machine failed,
+                      slept or went away: always, before-start (only when
+                      nothing of it ran yet) or never. Without it, the
+                      fleet's default (takt fleet), which starts as always
+  --label NAME        What it is, such as work or personal (repeatable).
+                      Only machines that accept every label get anything of
+                      it: its files, its history, its log
+  --seat NAME=N       Hold this seat while anything of the job runs, as name
+                      or name=count (repeatable). Seats are things the fleet
+                      has a counted number of, such as a licence (takt fleet
+                      set --seats); the job waits until enough are free
 
 Where it runs:
   --here              Run on this machine, in your checkout as it is. Only
@@ -480,6 +491,7 @@ Examples:
   takt machine set build-box --windows on --auto-sleep on
   takt machine set build-box --auto-sleep-after 30m
   takt machine set guest-laptop --trusted off
+  takt machine set home-server --accept-labels personal
   takt machine set burst-1 --wake-command 'gcloud compute instances start burst-1 --zone europe-west4-a' --sleep-command 'gcloud compute instances stop burst-1 --zone europe-west4-a'
 
 Usage:
@@ -513,6 +525,11 @@ How Takt uses it:
   --interactive-mem SIZE
                       How much memory Interactive mode keeps free, such as
                       8G, from 1G to all but 1G (default: 4G)
+  --accept-labels LIST
+                      Take only jobs whose every label is in this
+                      comma-separated list, and never a job without a label.
+                      Nothing of another job reaches the machine. An empty
+                      value takes every job. Jobs running there finish
 
 What it may ask of the fleet:
   --trusted on|off    Trust commands on it with the rest of the fleet. On by
@@ -606,9 +623,11 @@ Show the settings that hold for the whole fleet.
 Usage:
   takt fleet [--json]
   takt fleet set OPTION VALUE...
+  takt fleet free-seat JOB
 
 Commands:
-  takt fleet set  Change the settings of the whole fleet
+  takt fleet set        Change the settings of the whole fleet
+  takt fleet free-seat  Give back the seat of a job whose machine can't
 
 Output:
   --json              Print JSON instead, which is stable to parse
@@ -626,11 +645,22 @@ Only a trusted machine can change them. An empty value goes back to Takt's own.
 
 ```text
 Examples:
+  takt fleet set --rerun-default before-start
+  takt fleet set --seats unity=1,test-phone=2
   takt fleet set --memory-policy held
   takt fleet set --unknown-mem 16G --light-families 'terraform,npm run lint'
 
 Usage:
   takt fleet set OPTION VALUE...
+
+Jobs:
+  --rerun-default POLICY
+                      The rerun policy of jobs that set none: always,
+                      before-start or never. An empty value goes back to
+                      always. Jobs already submitted keep theirs
+  --seats LIST        Every seat the fleet has, as name=count separated by
+                      commas. This replaces the list; an empty value has
+                      none
 
 Memory:
   --memory-policy POLICY
@@ -653,6 +683,21 @@ Memory:
                       such as 'terraform,npm run lint'
   --heavy-families LIST
                       Held: more programs that are heavy
+
+Global options:
+  -h, --help          Print this help
+  -v, --verbose       Say more, the coordinator's own error details included
+```
+
+### takt fleet free-seat
+
+Give back the seats of a job that is over, without proof that nothing of it still runs.
+
+Takt frees a seat by itself once the job's machine proves that none of its processes is left. A machine that is gone for good never will. Make sure nothing of the job runs there before you use this: two copies of what the seat stands for may run at once.
+
+```text
+Usage:
+  takt fleet free-seat JOB
 
 Global options:
   -h, --help          Print this help
@@ -1253,12 +1298,14 @@ takt exits with:
   4    no coordinator answered, or this machine is in no fleet
   75   the job is still queued and only a person can end its wait
        (takt run and takt wait, when they print to no terminal)
+  76   the job was interrupted: its machine failed, slept or was needed, and
+       its rerun policy keeps Takt from running it again
   130  you interrupted it (Ctrl-C)
 
 takt run, takt wait and takt logs -f exit with their job's own code.
 When Takt itself can't run the job, they exit 1 and print a line that
 starts with "takt:" on stderr. takt wait --json says which it was in its
-"outcome": passed, failed, timeout, cancelled or infra.
+"outcome": passed, failed, timeout, cancelled, infra or interrupted.
 ```
 
 ## Files

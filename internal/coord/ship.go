@@ -30,12 +30,12 @@ func (c *Coordinator) shipBundle(ctx context.Context, m model.Machine, j model.J
 	if j.BaseRef != "" {
 		refs = append(refs, j.BaseRef)
 	}
-	if err := c.shipRepo(ctx, m, j.RepoID, refs); err != nil {
+	if err := c.shipRepo(ctx, m, j, j.RepoID, refs); err != nil {
 		return err
 	}
 	// Each repository it builds against (--with) goes to its own mirror there.
 	for _, w := range j.With {
-		if err := c.shipRepo(ctx, m, w.RepoID, []string{w.SnapshotRef}); err != nil {
+		if err := c.shipRepo(ctx, m, j, w.RepoID, []string{w.SnapshotRef}); err != nil {
 			return fmt.Errorf("--with %s: %w", w.Path, err)
 		}
 	}
@@ -45,7 +45,7 @@ func (c *Coordinator) shipBundle(ctx context.Context, m model.Machine, j model.J
 // shipRepo sends refs of the coordinator's store of repoID to m's mirror:
 // only the commits the mirror lacks, and no bundle at all when it has them
 // (a follow-up job of a snapshot it ran, a base branch it got before).
-func (c *Coordinator) shipRepo(ctx context.Context, m model.Machine, repoID string, refs []string) error {
+func (c *Coordinator) shipRepo(ctx context.Context, m model.Machine, j model.Job, repoID string, refs []string) error {
 	// One bundle of a repository to a machine at a time: jobs of one
 	// repository often start on one machine together, and each would
 	// bundle the same commits. The next asks for the mirror's haves once
@@ -57,7 +57,7 @@ func (c *Coordinator) shipRepo(ctx context.Context, m model.Machine, repoID stri
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	r := c.remoteFor(m)
+	r := c.remoteForJob(m, j)
 	haves, err := r.MirrorHaves(ctx, repoID)
 	if err != nil {
 		if link.LinkFailed(err) {

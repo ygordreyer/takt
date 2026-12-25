@@ -471,12 +471,17 @@ func (c *Client) Submit(ctx context.Context, j model.Job) (model.Job, error) {
 	if why := j.LocalMismatch(runtime.GOOS); why != "" {
 		return model.Job{}, errors.New(why)
 	}
+	if j.ID == "" {
+		j.ID = newJobID()
+	}
 	req := SubmitRequest{
 		Job:           j,
 		SealedSecrets: j.SealedSecrets,
 	}
 	var out model.Job
-	err := c.doJSON(ctx, "POST", "/submit", req, &out)
+	err := submitOnce(ctx, j.ID, func(ctx context.Context) error {
+		return c.doJSON(ctx, "POST", "/submit", req, &out)
+	})
 	if err == nil && j.Here && !out.State.Terminal() {
 		root := scratch.Root(os.Getenv)
 		paths := []string{j.WorkDir, os.Getenv("TAKT_SCRATCH"), os.Getenv("TMPDIR"), j.Command}

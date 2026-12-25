@@ -57,10 +57,13 @@ const (
 	StateFailed    JobState = "failed"
 	StateCancelled JobState = "cancelled"
 	StateLost      JobState = "lost"
+	// StateInterrupted: its run ended without a verdict and its rerun
+	// policy (rerun.go) keeps Takt from running it again.
+	StateInterrupted JobState = "interrupted"
 )
 
 func (s JobState) Terminal() bool {
-	return s == StateDone || s == StateFailed || s == StateCancelled || s == StateLost
+	return s == StateDone || s == StateFailed || s == StateCancelled || s == StateLost || s == StateInterrupted
 }
 
 // Needs declares what a job requires from a machine.
@@ -177,7 +180,17 @@ type Machine struct {
 	// sleep and wake other machines. Jobs stay on this machine automatically.
 	// Commands still read the fleet's status and wait on their own jobs. Off by
 	// default (see MaySubmit), and set only on the coordinator's machine.
-	SubmitOff    bool           `json:"submit_off,omitempty"`
+	SubmitOff bool `json:"submit_off,omitempty"`
+	// AcceptLabels: it takes only jobs whose every label is among these
+	// (labels.go); empty takes every job. AcceptLabelsSet says someone
+	// decided, even for every job; ChecksLabels that its worker refuses
+	// the others itself.
+	AcceptLabels    []string `json:"accept_labels,omitempty"`
+	AcceptLabelsSet bool     `json:"accept_labels_set,omitempty"`
+	ChecksLabels    bool     `json:"checks_labels,omitempty"`
+	// ProvesGone: its worker can prove that nothing of a job is left, which
+	// a seat needs (seats.go).
+	ProvesGone   bool           `json:"proves_gone,omitempty"`
 	Laptop       bool           `json:"laptop,omitempty"`   // it has a battery: Interactive mode is on unless someone turned it off
 	Headless     bool           `json:"headless,omitempty"` // nobody sits at it (a cloud VM, a server with no display and nobody logged in at it): no desktop advice
 	VMDisks      []VMDisk       `json:"vm_disks,omitempty"` // the disks of the VMs Takt runs jobs in here, as last read
@@ -939,21 +952,25 @@ type Job struct {
 	// RepoPath is where the job's own checkout sits under its job's root,
 	// slash-separated, when it has With repositories beside it ("app");
 	// "" when the checkout is the root itself.
-	RepoPath     string     `json:"repo_path,omitempty"`
-	PrepareCmd   string     `json:"prepare_cmd,omitempty"`   // takt.yml prepare: runs before the job in its container or VM
-	WindowsSetup string     `json:"windows_setup,omitempty"` // takt.yml windows.setup: what the project's Windows image gets
-	WindowsEnv   []string   `json:"windows_env,omitempty"`   // takt.yml windows.env, as sorted NAME=value
-	Container    *Container `json:"container,omitempty"`     // Set when the job runs in a Docker container
-	Artifacts    []string   `json:"artifacts,omitempty"`
-	Detached     bool       `json:"detached,omitempty"`      // True for `takt run --detach`; false for a waiting `takt run`
-	Canary       string     `json:"canary,omitempty"`        // run with this staged takt build (deploy canary)
-	NoCache      bool       `json:"no_cache,omitempty"`      // run afresh: attach to no identical job, and run a failed Windows setup again
-	ForwardPorts []int      `json:"forward_ports,omitempty"` // ports its submitter wants to reach (takt run --forward)
-	SubmitterPID int        `json:"submitter_pid,omitempty"`
-	WaitReason   string     `json:"wait_reason,omitempty"` // Populated live in Status() for queued jobs
-	WaitRoom     string     `json:"wait_room,omitempty"`   // with WaitReason: what the machines it could use lack, when only room holds it (no job-specific needs)
-	WaitShort    string     `json:"wait_short,omitempty"`  // with WaitReason: it in a few words for the dashboard ("workstation full · server full", "needs cuda")
-	WaitsOn      []string   `json:"waits_on,omitempty"`    // with WaitReason: the machines it waits for that Takt gave up waking, so the dashboard asks a person to turn them on
+	RepoPath     string         `json:"repo_path,omitempty"`
+	PrepareCmd   string         `json:"prepare_cmd,omitempty"`   // takt.yml prepare: runs before the job in its container or VM
+	WindowsSetup string         `json:"windows_setup,omitempty"` // takt.yml windows.setup: what the project's Windows image gets
+	WindowsEnv   []string       `json:"windows_env,omitempty"`   // takt.yml windows.env, as sorted NAME=value
+	Container    *Container     `json:"container,omitempty"`     // Set when the job runs in a Docker container
+	Artifacts    []string       `json:"artifacts,omitempty"`
+	Detached     bool           `json:"detached,omitempty"`      // True for `takt run --detach`; false for a waiting `takt run`
+	Canary       string         `json:"canary,omitempty"`        // run with this staged takt build (deploy canary)
+	NoCache      bool           `json:"no_cache,omitempty"`      // run afresh: attach to no identical job, and run a failed Windows setup again
+	Labels       []string       `json:"labels,omitempty"`        // what it is (labels.go): only machines that accept them all get it
+	Seats        map[string]int `json:"seats,omitempty"`         // the seats it holds while anything of it runs (seats.go)
+	Rerun        string         `json:"rerun,omitempty"`         // always, before-start or never (rerun.go); "" is always
+	Launch       *Launch        `json:"launch,omitempty"`        // its launch permission, for a policy other than always
+	ForwardPorts []int          `json:"forward_ports,omitempty"` // ports its submitter wants to reach (takt run --forward)
+	SubmitterPID int            `json:"submitter_pid,omitempty"`
+	WaitReason   string         `json:"wait_reason,omitempty"` // Populated live in Status() for queued jobs
+	WaitRoom     string         `json:"wait_room,omitempty"`   // with WaitReason: what the machines it could use lack, when only room holds it (no job-specific needs)
+	WaitShort    string         `json:"wait_short,omitempty"`  // with WaitReason: it in a few words for the dashboard ("workstation full · server full", "needs cuda")
+	WaitsOn      []string       `json:"waits_on,omitempty"`    // with WaitReason: the machines it waits for that Takt gave up waking, so the dashboard asks a person to turn them on
 	// With WaitReason: nothing ends the wait by itself; a person has to
 	// change a setting, set a machine up or bring one back.
 	WaitNeedsPerson bool              `json:"wait_needs_person,omitempty"`
@@ -985,7 +1002,7 @@ type Job struct {
 	VM            string    `json:"vm,omitempty"`      // the VM it runs in on Machine ("macOS VM", "Linux VM", "Windows VM"), "" when on Machine itself
 	ExitCode      int       `json:"exit_code"`
 	Reason        string    `json:"reason,omitempty"`
-	WasteCause    string    `json:"waste_cause,omitempty"` // fail_fast, infra, timeout, cancelled
+	WasteCause    string    `json:"waste_cause,omitempty"` // fail_fast, infra, timeout, cancelled, interrupted
 	Retries       int       `json:"retries"`
 	Requeues      int       `json:"requeues,omitempty"`    // times it went back to the queue because its machine was stopped, or its link failed as it was starting
 	AskedCores    int       `json:"asked_cores,omitempty"` // the cores it asked for, when a machine granted fewer

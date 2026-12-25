@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -40,6 +41,15 @@ func StartDetached(req ExecRequest) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("mkdir job dir: %w", err)
 	}
+	if _, voided := launchState(dir); voided {
+		return errLaunchVoid
+	}
+	// The same start sent twice is one start.
+	if err := createOnce(dir, "start", ""); errors.Is(err, os.ErrExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
 	startMu.Lock() // no two starts are given one port
 	defer startMu.Unlock()
 	notes := assignPorts(&req)
@@ -72,6 +82,11 @@ func StartDetached(req ExecRequest) error {
 
 // RunDetached executes a previously started job directory and writes result.json atomically.
 func RunDetached(dir string) int {
+	if err := createOnce(dir, runnerFile, strconv.Itoa(os.Getpid())); err != nil {
+		// Another runner has this attempt, its pid and its result.
+		fmt.Fprintf(os.Stderr, "takt worker: %s already has a runner: %v\n", filepath.Base(dir), err)
+		return 1
+	}
 	_ = os.WriteFile(filepath.Join(dir, "pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 	raw, err := os.ReadFile(filepath.Join(dir, "req.json"))
 	if err != nil {
@@ -92,6 +107,15 @@ func RunDetached(dir string) int {
 	if err != nil {
 		writeResultFile(dir, ExecResult{ExitCode: 1, InfraError: "open output.log: " + err.Error()})
 		return 1
+	}
+	req.gate = &launchGate{dir: dir}
+	if req.HoldsSeat { // the coordinator asks later whether all of it is gone
+		if err := startTree(dir); err != nil {
+			writeResultFile(dir, ExecResult{ExitCode: 1, InfraError: "record the job's processes: " + err.Error()})
+			return 1
+		}
+		req.Env = append(req.Env, attemptEnv(req.JobID, req.Attempt))
+		defer watchTree(dir)()
 	}
 	res := RunExec(context.Background(), req, logFile)
 	_ = logFile.Sync()

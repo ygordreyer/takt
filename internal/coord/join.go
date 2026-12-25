@@ -1126,6 +1126,7 @@ func (c *Coordinator) linkConnected(name string, hello link.Hello) {
 	// Its worker may have restarted or rebooted: send its Interactive mode again.
 	go c.applyInteractive(name)
 	go c.applyCapabilities(name, false)
+	go c.sendAcceptLabels(name)
 	go c.reapJustConnected(name)
 	c.mu.Lock()
 	wokenByTakt := !c.wokeAt[name].IsZero() && time.Since(c.wokeAt[name]) < 5*time.Minute
@@ -1213,8 +1214,8 @@ func (c *Coordinator) serveCanaryBinary(w http.ResponseWriter, r *http.Request) 
 }
 
 // fetchCanary puts the staged build on the machine a canary job runs on.
-func (c *Coordinator) fetchCanary(ctx context.Context, m model.Machine, version string) error {
-	return c.hub.Call(ctx, m.Name, []string{"fetch-canary", version}, nil, nil, nil)
+func (c *Coordinator) fetchCanary(ctx context.Context, m model.Machine, version string, labels []string) error {
+	return c.hub.Call(ctx, m.Name, append([]string{"fetch-canary", version}, worker.LabelsArg(labels)...), nil, nil, nil)
 }
 
 // legacyLocal is what the coordinator called its own machine when it ran

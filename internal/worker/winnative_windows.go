@@ -44,6 +44,9 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 		dir = filepath.Join(repoRoot, sub)
 	}
 	checkoutSec := time.Since(start).Seconds()
+	if err := req.launch(); err != nil {
+		return refusedLaunch(err)
+	}
 	fmt.Fprintf(out, "takt: running on Windows (%s)\n", formatMemCap(req.MemMB))
 	runStart := time.Now()
 	if req.sandboxHelper != "" {

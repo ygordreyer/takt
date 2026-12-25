@@ -41,12 +41,23 @@ GPU memory is the one thing a waiting job holds (and memory, under the [held mem
 A machine is **feasible** for a job only if all of these hold:
 
 - **Constraints.** It is online, not asleep (or its lid closed), not stopped by its owner, not in a failure cooldown, and has every feature the job needs (`darwin`, `windows`, `cuda`, `arm64`...). A job in its project's container gets `browser` from its image, not from the machine, so any machine that runs containers, a Mac's Linux VM included, takes it. Before such a job runs, the worker checks its image has a Chromium (on its `PATH` or in Playwright's cache), once per image; if it has none, the job fails at once, since every machine builds the same image, and says to add it to the project's `.devcontainer/` (which Takt uses before a root `Dockerfile`), not to a production image. Jobs name needs, never machines.
+- **Labels.** It accepts every [label](#labels) of the job.
 - **Size.** The job's size fits the machine at all: its memory, less what Interactive mode keeps, and its GPU memory.
 - **Room now.** The machine has memory, CPU and GPU memory for it at this moment ([admission control](#admission-control)).
 - **Limits per kind.** At most two macOS VMs per Mac and two Windows VMs per host.
 - **Disk.** At least 10% of the disk its jobs write to is free (5% of its own disk for a Mac's Linux VM).
 
 A request no machine can ever satisfy is clamped to the most the biggest feasible machine could give, and the job says so when it asked for that size (`--mem`); a size Takt chose itself, such as a Windows job's 4 GB, is clamped without a word. A job whose needs no machine has, and no setting could give, is rejected at submit with the reason.
+
+### Labels
+
+A label says what a job is, for a fleet where not every machine may see everything: a home server in a work fleet, a work laptop in a home one. `takt run --label work` (repeatable), `labels` in `takt.yml`, or `labels` over MCP.
+
+`takt machine set home-server --accept-labels personal` makes that machine take only jobs whose every label is in its list. A job without a label is refused there too, since nobody said what it is. A machine without a list takes every job, as before, and an empty value clears the list. Jobs running there when the list changes finish.
+
+A machine gets nothing of a job it doesn't accept: no commits, no command, no log. The coordinator checks before it asks the machine anything, and again right before it sends the job. The worker keeps the list too, on disk, and refuses such a call before reading any of it. `takt status`, `takt logs` and `takt wait` on that machine don't show those jobs either, unless they were submitted there. The coordinator's own machine holds every job's files and log, whatever its list says. A list belongs on the other machines.
+
+A job no machine accepts is refused at submit. A list is changed only from a trusted machine. When a machine joins a coordinator that doesn't know its list, its worker's list stands.
 
 ## Admission control
 
@@ -143,6 +154,14 @@ Jobs that grow after they start can still leave a Linux machine short of memory.
 
 Agent sessions are protected apart from jobs. On Linux they get a guaranteed floor (`MemoryLow` on `takt-agents.slice`), and systemd-oomd stops jobs first. When a session reaches its own memory cap and the kernel kills one of its processes, such as a build or a `takt wait` it started, the session keeps running (`OOMPolicy=continue` on its scope, from systemd 253). On macOS a watcher samples each agent's process tree. On Windows a Job Object enforces the memory limit. See [agent session limits](/safety/#agent-sessions).
 
+### Seats
+
+Some things the fleet has only so many of, whatever the machine: a licence that two machines may not use at once, a test account, a phone on a desk. `takt fleet set --seats unity=1,test-phone=2` says how many there are, and `takt run --seat unity=1` (`seats` in `takt.yml` and over MCP) that a job takes one. The job waits in the queue until enough are free.
+
+A seat is free again only once nothing of the job is left: no process, no container. Takt asks the job's machine after every end, a cancel, a lost link and a restart included. The worker stops what the job left behind and answers when it is gone, or when the machine has restarted since. A machine that doesn't answer proves nothing, so its seat stays taken until it is back. `takt fleet` lists who holds seats and what a job that is over still waits for. For a machine that is gone for good, `takt fleet free-seat JOB` gives the seat back on your word.
+
+A job with a seat never runs without the coordinator, and doesn't run in a Windows VM yet. On a Mac, where a job has no cgroup, the worker finds a job's processes by their parents, their process group and a variable in their environment (`TAKT_ATTEMPT`). A process that sheds all three within a second isn't found.
+
 ## Placement and scoring
 
 Among feasible machines, Takt picks one by these keys, in order:
@@ -195,6 +214,24 @@ Cores work the same way, with one more rule: since CPU is a weight, a job that u
 - **Machine gone offline.** A machine whose link drops without a word (it slept without saying so, or lost its network) keeps its running jobs for 2 minutes, which covers a network blip or its worker restarting to update: if it reconnects in time, Takt attaches to them again and they finish there. Meanwhile the dashboard shows them as waiting (*laptop went offline at 21:36; back to the queue at 21:38 unless it reconnects*), not as holding room. After that they go back to the queue, counted as neither failure nor retry, and run elsewhere (a `--here` job ends as lost instead, as above). Whatever is left of their run there is stopped once the machine connects again.
 - **Drain.** Turning **Run jobs here** off on a machine stops its jobs and puts them back in the queue under the same id, counted as neither failure nor retry. `takt machine drain MACHINE` is the gentle way: the machine takes no new job, and the ones running there finish. With `--remove`, Takt then removes it from the fleet, as `takt remove` does. `takt drain` stops new placements on every machine so the coordinator can restart.
 - **Ownership.** If the agent that ran `takt run` goes away, its job is cancelled. `takt run --detach` jobs keep running on their own.
+
+### Jobs that must not run twice
+
+Everything above starts a job again under its own id, which is right for a build or a test and wrong for a job that publishes, pays or migrates. `--rerun` (`rerun` in `takt.yml` and over MCP) says what a job allows:
+
+| Policy | Meaning |
+| :--- | :--- |
+| `always` | Takt may start it again after any of the above. The default. |
+| `before-start` | Takt may start it again only while nothing of it has run. |
+| `never` | One attempt, even if nothing of it ran. |
+
+A job has started once the first process its project controls may have: preparing its image or installing its tools counts, fetching its commit does not. From then on a `before-start` job is never started again, whatever happens to its machine, its worker, the coordinator or the network. It ends as **interrupted**, with exit code 76 and a reason that says what stopped it. That is no failure of the job: look at what it did, then run it again yourself.
+
+Two records make sure of it. The coordinator writes down, on disk, that it gave an attempt to a machine before it sends it, and gives a job no second permission while the first may have been used. The worker writes down that the attempt launches before it runs anything of the project, and only one runner can. To take an attempt back, the coordinator asks that worker to void it: a voided attempt can't launch, even if its start arrives late, and only then may the job run elsewhere. A machine that doesn't answer proves nothing, so the job isn't started again.
+
+A job that shares an identical job's run ([in-flight deduplication](#not-wasting-work)) shares its one start too, and only with jobs of the same policy. A `takt run` whose submit got no answer asks again with the same job id, so it is queued once.
+
+`takt fleet set --rerun-default before-start` changes the default for jobs that name no policy.
 
 ## Not wasting work
 

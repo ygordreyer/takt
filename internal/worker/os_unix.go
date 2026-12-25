@@ -444,6 +444,9 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 	cmd.Stderr = out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
+	if err := req.launch(); err != nil {
+		return refusedLaunch(err)
+	}
 	startTime := time.Now()
 	var peakWatchMB int
 	var peakWatchCores float64

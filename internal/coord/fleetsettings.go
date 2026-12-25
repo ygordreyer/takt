@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+
+	"takt.now/takt/internal/model"
 )
 
 // Settings that hold for the whole fleet (takt fleet set). Without one,
@@ -13,12 +15,16 @@ import (
 
 // FleetSettings are the settings as set; an empty one was never set.
 type FleetSettings struct {
+	RerunDefault string         `json:"rerun_default,omitempty"`
+	Seats        map[string]int `json:"seats,omitempty"`
 	MemorySettings
 }
 
 // FleetSettingsChange is what to change; a nil field stays, an empty one
 // goes back to Takt's own.
 type FleetSettingsChange struct {
+	RerunDefault *string `json:"rerun_default,omitempty"`
+	Seats        *string `json:"seats,omitempty"` // all of them, as unity=1,phone=2
 	MemorySettingsChange
 }
 
@@ -26,6 +32,12 @@ type FleetSettingsChange struct {
 func (c *Coordinator) FleetSettings() (FleetSettings, error) {
 	var s FleetSettings
 	var err error
+	if s.RerunDefault, err = c.store.FleetSetting(rerunDefaultKey); err != nil {
+		return s, err
+	}
+	if s.Seats, err = c.seatTotals(); err != nil {
+		return s, err
+	}
 	s.MemorySettings, err = c.memorySettings()
 	return s, err
 }
@@ -34,6 +46,20 @@ func (c *Coordinator) FleetSettings() (FleetSettings, error) {
 // asked.
 func (c *Coordinator) SetFleetSettings(ch FleetSettingsChange, from string) (FleetSettings, error) {
 	set := map[string]string{}
+	if ch.RerunDefault != nil {
+		v, err := model.ParseRerun(*ch.RerunDefault)
+		if err != nil {
+			return FleetSettings{}, err
+		}
+		set[rerunDefaultKey] = v
+	}
+	if ch.Seats != nil {
+		seats, err := model.ParseSeats(*ch.Seats)
+		if err != nil {
+			return FleetSettings{}, err
+		}
+		set[seatsKey] = model.SeatWords(seats)
+	}
 	if err := ch.MemorySettingsChange.check(set); err != nil {
 		return FleetSettings{}, err
 	}
@@ -48,6 +74,7 @@ func (c *Coordinator) SetFleetSettings(ch FleetSettingsChange, from string) (Fle
 }
 
 func (c *Coordinator) addFleetRoutes(mux *http.ServeMux, wrap, admin func(http.HandlerFunc) http.HandlerFunc) {
+	c.addSeatRoutes(mux, wrap, admin)
 	mux.HandleFunc("GET /fleet/settings", wrap(func(w http.ResponseWriter, _ *http.Request) {
 		s, err := c.FleetSettings()
 		writeJSON(w, s, err)

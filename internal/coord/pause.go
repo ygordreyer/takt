@@ -102,17 +102,30 @@ var RequeueStopWait = 2 * time.Minute
 // requeue puts a job running on stopped machine m back in the queue as if
 // just submitted: same id, priority, sizing, group and dedupe key, and no
 // failure or retry counted, with note (also written to its log) as its
-// reason. It starts a new attempt, so the new run never
+// reason. A job whose rerun policy forbids that ends as interrupted instead,
+// and requeue reports false. It starts a new attempt, so the new run never
 // shares a scope, container or worker log with the old one, and it is held
 // until the old run is stopped on m and its goroutine has returned, so the
 // two never write the job's log or state at once, for up to stopWait (a
 // machine going to sleep may never answer).
 func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWait time.Duration) bool {
-	c.mu.Lock()
-	j, ok, _ := c.store.GetJob(jobID)
-	if !ok || j.State != model.StateRunning || j.Machine != m.Name {
+	var j model.Job
+	for {
+		c.mu.Lock()
+		var ok bool
+		j, ok, _ = c.store.GetJob(jobID)
+		if !ok || j.State != model.StateRunning || j.Machine != m.Name {
+			c.mu.Unlock()
+			return false
+		}
+		if !j.RunsOnce() || j.Rerun == model.RerunBeforeStart && !j.LaunchUsed() {
+			break // under c.mu, so its start can't be sent meanwhile
+		}
 		c.mu.Unlock()
-		return false
+		if ok, proof := c.mayRunAgain(&j, 0); !ok {
+			c.interrupt(j, m, note, proof, 0)
+			return false
+		}
 	}
 	old := j
 	backToQueue(&j)
@@ -223,6 +236,7 @@ func keepCoordinatorFields(updated *model.Machine, cur model.Machine) {
 	updated.WindowsVMs, updated.MacOSVMs, updated.LinuxVM = cur.WindowsVMs, cur.MacOSVMs, cur.LinuxVM
 	updated.MacNative = cur.MacNative
 	updated.SubmitOff = cur.SubmitOff
+	updated.AcceptLabels, updated.AcceptLabelsSet = cur.AcceptLabels, cur.AcceptLabelsSet
 	// A Windows job's own worker says nothing of its job in its probe: lose
 	// this and it shows up as a machine of its own and gets settings.
 	updated.EphemeralJob = cur.EphemeralJob

@@ -41,12 +41,23 @@ GPU memory is the one thing a waiting job holds. Once a job has waited a minute 
 A machine is **feasible** for a job only if all of these hold:
 
 - **Constraints.** It is online, not asleep (or its lid closed), not stopped by its owner, not in a failure cooldown, and has every feature the job needs (`darwin`, `windows`, `cuda`, `arm64`...). A job in its project's container gets `browser` from its image, not from the machine, so any machine that runs containers, a Mac's Linux VM included, takes it. Before such a job runs, the worker checks its image has a Chromium (on its `PATH` or in Playwright's cache), once per image; if it has none, the job fails at once, since every machine builds the same image, and says to add it to the project's `.devcontainer/` (which Takt uses before a root `Dockerfile`), not to a production image. Jobs name needs, never machines.
+- **Labels.** It accepts every [label](#labels) of the job.
 - **Size.** The job's size fits the machine at all: its memory, less what Interactive mode keeps, and its GPU memory.
 - **Room now.** The machine has memory, CPU and GPU memory for it at this moment ([admission control](#admission-control)).
 - **Limits per kind.** At most two macOS VMs per Mac and two Windows VMs per host.
 - **Disk.** At least 10% of the disk its jobs write to is free (5% of its own disk for a Mac's Linux VM).
 
 A request no machine can ever satisfy is clamped to the most the biggest feasible machine could give, and the job says so when it asked for that size (`--mem`); a size Takt chose itself, such as a Windows job's 4 GB, is clamped without a word. A job whose needs no machine has, and no setting could give, is rejected at submit with the reason.
+
+### Labels
+
+A label says what a job is, for a fleet where not every machine may see everything: a home server in a work fleet, a work laptop in a home one. `takt run --label work` (repeatable), `labels` in `takt.yml`, or `labels` over MCP.
+
+`takt machine set home-server --accept-labels personal` makes that machine take only jobs whose every label is in its list. A job without a label is refused there too, since nobody said what it is. A machine without a list takes every job, as before, and an empty value clears the list. Jobs running there when the list changes finish.
+
+A machine gets nothing of a job it doesn't accept: no commits, no command, no log. The coordinator checks before it asks the machine anything, and again right before it sends the job. The worker keeps the list too, on disk, and refuses such a call before reading any of it. `takt status`, `takt logs` and `takt wait` on that machine don't show those jobs either, unless they were submitted there. The coordinator's own machine holds every job's files and log, whatever its list says. A list belongs on the other machines.
+
+A job no machine accepts is refused at submit. A list is changed only from a trusted machine. When a machine joins a coordinator that doesn't know its list, its worker's list stands.
 
 ## Admission control
 

@@ -265,6 +265,11 @@ func minGrant(cores int) int {
 // refuseStatic judges cores by the elastic grant: a machine with half of
 // what the job asks can still run it.
 func refuseStatic(m model.Machine, j model.Job, n model.Needs, now time.Time) Refusal {
+	// First, and whatever else is wrong: nothing about such a job is this
+	// machine's business.
+	if why := m.RefusesLabels(j.Labels); why != "" {
+		return Refusal{State: why}
+	}
 	// Its secrets open only with the keys they were sealed to: a machine
 	// that holds no box of them can't run it, however idle (and is never
 	// woken for it).

@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
 
 	"takt.now/takt/internal/model"
 )
@@ -60,4 +63,27 @@ func (s *Store) durably(write func(execer) error) error {
 	}
 	defer func() { _, _ = x.Exec(`PRAGMA synchronous=NORMAL; PRAGMA fullfsync=OFF`) }()
 	return write(x)
+}
+
+// SetAcceptLabels changes just which jobs a machine takes, on disk before
+// it returns.
+func (s *Store) SetAcceptLabels(name string, labels []string) error {
+	patch := map[string]any{"accept_labels": nil, "accept_labels_set": true}
+	if len(labels) > 0 {
+		patch["accept_labels"] = labels
+	}
+	raw, err := json.Marshal(patch)
+	if err != nil {
+		return err
+	}
+	return s.durably(func(e execer) error {
+		res, err := e.Exec("UPDATE machines SET data=json_patch(data,?) WHERE name=?", string(raw), name)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return errors.Join(err, fmt.Errorf("no machine named %q", name))
+		}
+		return nil
+	})
 }

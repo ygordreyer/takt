@@ -55,6 +55,9 @@ func dedupeKey(j model.Job) string {
 		spec, _ := json.Marshal([]any{c.Source, c.Image, c.User, c.GPU, c.Env})
 		key += "\x00default\x00" + string(spec)
 	}
+	if len(j.Labels) > 0 { // its run goes where these are accepted
+		key += "\x00labels\x00" + strings.Join(j.Labels, ",")
+	}
 	if j.RunsOnce() { // never shares the run of a job that may repeat it
 		key += "\x00rerun\x00" + j.Rerun
 	}

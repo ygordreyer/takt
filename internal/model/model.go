@@ -180,14 +180,21 @@ type Machine struct {
 	// sleep and wake other machines. Jobs stay on this machine automatically.
 	// Commands still read the fleet's status and wait on their own jobs. Off by
 	// default (see MaySubmit), and set only on the coordinator's machine.
-	SubmitOff    bool           `json:"submit_off,omitempty"`
-	Laptop       bool           `json:"laptop,omitempty"`   // it has a battery: Interactive mode is on unless someone turned it off
-	Headless     bool           `json:"headless,omitempty"` // nobody sits at it (a cloud VM, a server with no display and nobody logged in at it): no desktop advice
-	VMDisks      []VMDisk       `json:"vm_disks,omitempty"` // the disks of the VMs Takt runs jobs in here, as last read
-	Storage      *WorkerStorage `json:"storage,omitempty"`
-	WorkDisk     *VMDisk        `json:"work_disk,omitempty"`      // the disk jobs write to here (its cache dir's or Docker's, whichever has less free), as last probed
-	WindowsVMs   *bool          `json:"windows_vms,omitempty"`    // it runs Windows jobs in VMs (nil: never set, off)
-	VMsByDefault bool           `json:"vms_by_default,omitempty"` // legacy Windows setup with automatic guests
+	SubmitOff bool `json:"submit_off,omitempty"`
+	// AcceptLabels: it takes only jobs whose every label is among these
+	// (labels.go); empty takes every job. AcceptLabelsSet says someone
+	// decided, even for every job; ChecksLabels that its worker refuses
+	// the others itself.
+	AcceptLabels    []string       `json:"accept_labels,omitempty"`
+	AcceptLabelsSet bool           `json:"accept_labels_set,omitempty"`
+	ChecksLabels    bool           `json:"checks_labels,omitempty"`
+	Laptop          bool           `json:"laptop,omitempty"`   // it has a battery: Interactive mode is on unless someone turned it off
+	Headless        bool           `json:"headless,omitempty"` // nobody sits at it (a cloud VM, a server with no display and nobody logged in at it): no desktop advice
+	VMDisks         []VMDisk       `json:"vm_disks,omitempty"` // the disks of the VMs Takt runs jobs in here, as last read
+	Storage         *WorkerStorage `json:"storage,omitempty"`
+	WorkDisk        *VMDisk        `json:"work_disk,omitempty"`      // the disk jobs write to here (its cache dir's or Docker's, whichever has less free), as last probed
+	WindowsVMs      *bool          `json:"windows_vms,omitempty"`    // it runs Windows jobs in VMs (nil: never set, off)
+	VMsByDefault    bool           `json:"vms_by_default,omitempty"` // legacy Windows setup with automatic guests
 	// WindowsVMHost is what a Windows machine lacks to run Windows VMs
 	// itself (QEMU on the Windows Hypervisor Platform): nil from a worker
 	// too old to say, or a machine that isn't Windows.
@@ -943,6 +950,7 @@ type Job struct {
 	Detached     bool       `json:"detached,omitempty"` // True for `takt run --detach`; false for a waiting `takt run`
 	Canary       string     `json:"canary,omitempty"`   // run with this staged takt build (deploy canary)
 	NoCache      bool       `json:"no_cache,omitempty"` // run afresh: attach to no identical job, and run a failed Windows setup again
+	Labels       []string   `json:"labels,omitempty"`   // what it is (labels.go): only machines that accept them all get it
 	Rerun        string     `json:"rerun,omitempty"`    // always, before-start or never (rerun.go); "" is always
 	Launch       *Launch    `json:"launch,omitempty"`   // its launch permission, for a policy other than always
 	SubmitterPID int        `json:"submitter_pid,omitempty"`

@@ -152,6 +152,9 @@ func Probe(name string, freshPower bool) model.Machine {
 		LastProbeAt: time.Now(),
 		Version:     model.BuildVersion,
 	}
+	if accept, err := acceptLabels(); err == nil {
+		m.AcceptLabels, m.ChecksLabels = accept, true
+	}
 	if runtime.GOOS == "darwin" {
 		m.FileVault = exec.Command("fdesetup", "isactive").Run() == nil
 	}

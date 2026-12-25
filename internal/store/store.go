@@ -149,6 +149,8 @@ func (s *Store) writeMachine(m model.Machine, rename, existing bool) error {
 		   WHEN ?3 THEN excluded.data
 		   ELSE json_patch(excluded.data,json_object(
              'submit_off', machines.data -> 'submit_off',
+             'accept_labels', machines.data -> 'accept_labels',
+             'accept_labels_set', machines.data -> 'accept_labels_set',
              'command_power', machines.data -> 'command_power',
              '_wake', machines.data -> '_wake',
              '_sleep', machines.data -> '_sleep',
@@ -209,6 +211,9 @@ func (s *Store) RenameMachine(from, to string) error {
 	cur.WindowsVMs, cur.MacOSVMs, cur.LinuxVM = old.WindowsVMs, old.MacOSVMs, old.LinuxVM
 	cur.MacNative = old.MacNative
 	cur.SubmitOff = old.SubmitOff
+	if old.AcceptLabelsSet { // else its worker's own list, if it has one, stands
+		cur.AcceptLabels, cur.AcceptLabelsSet = old.AcceptLabels, true
+	}
 	return s.writeMachine(cur, true, false)
 }
 

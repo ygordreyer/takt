@@ -87,6 +87,7 @@ type Coordinator struct {
 	capabilityLog     io.Writer
 	membershipMu      sync.Mutex // serialize worker replacement with removal
 	upgrading         sync.Map   // worker name -> deadline for a package install across a restart
+	labelSends        sync.Map   // machine name -> *sync.Mutex: one accept list send at a time
 	capabilitiesSends sync.Map   // machine name -> *sync.Mutex: one settings send at a time
 	interactiveSends  sync.Map   // machine name -> *sync.Mutex: one Interactive update at a time
 	shipTurns         sync.Map   // repo ID and machine name -> chan struct{}: one bundle to a machine at a time
@@ -600,6 +601,7 @@ func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.
 		}
 		lidChanged := false
 		if cur, ok, _ := c.store.GetMachine(m.Name); ok {
+			c.settleAcceptLabels(cur, updated.AcceptLabels, updated.ChecksLabels) // before it shows online
 			keepCoordinatorFields(&updated, cur)
 			// Its lid, as its worker says it now (an older worker never
 			// says closed): this catches a lid report that never arrived.
@@ -728,6 +730,12 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 		return j, err
 	}
 	if err := c.resolveRerun(&j); err != nil {
+		return j, err
+	}
+	if j.Labels, err = model.ParseLabels(j.Labels...); err != nil {
+		return j, err
+	}
+	if machines, err = refuseByLabels(machines, j); err != nil {
 		return j, err
 	}
 	if err := placeByNeeds(&j, c.selfName()); err != nil {
@@ -1214,10 +1222,14 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 	if j.RepoID != "" {
 		req.RemoteGitURL = filepath.Join(c.stateDir, "repos", j.RepoID+".git")
 	}
+	if err := c.admitted(m, j); err != nil {
+		c.notAdmitted(j, m, logFile, err)
+		return
+	}
 	if j.Canary != "" {
 		// The staged build runs this job; without it the job must fail, never
 		// quietly run the live build.
-		if err := c.fetchCanary(ctx, m, j.Canary); err != nil {
+		if err := c.fetchCanary(ctx, m, j.Canary, j.Labels); err != nil {
 			if link.LinkFailed(err) {
 				c.requeueForLink(j, m, logFile, err)
 				return
@@ -1261,10 +1273,14 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		// starts, rather than wait for the reaper to find it.
 		c.stopAttemptOn(ctx, m, j)
 	}
+	if err := c.admitted(m, j); err != nil { // its files took a while
+		c.notAdmitted(j, m, logFile, err)
+		return
+	}
 	if !c.grantLaunch(&j, m, m.Name, false) {
 		return
 	}
-	if err := c.remoteFor(m).StartDetachedJob(ctx, req); err != nil {
+	if err := c.remoteForJob(m, j).StartDetachedJob(ctx, req); err != nil {
 		if ctx.Err() != nil {
 			c.stopIfOver(j, m) // the request may have reached the worker
 		}
@@ -2111,6 +2127,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 	mux.HandleFunc("GET /status", withVersion(func(w http.ResponseWriter, r *http.Request) {
 		st, err := c.Status()
 		st.Admin = !c.submitOff(clientMachine(r))
+		c.hideUnknown(&st, clientMachine(r))
 		writeJSON(w, st, err)
 	}))
 	mux.HandleFunc("GET /machines", withVersion(func(w http.ResponseWriter, r *http.Request) {
@@ -2283,6 +2300,9 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			// Submit: whether commands on it may send jobs to other
 			// machines. Never from a machine that has it off.
 			Submit *bool `json:"submit"`
+			// AcceptLabels: the labels of the jobs it takes, none for every
+			// job. Never from a machine that isn't trusted, itself included.
+			AcceptLabels *[]string `json:"accept_labels"`
 			// MCP names the agent session that asks, for the log line.
 			MCP string `json:"mcp"`
 		}
@@ -2296,6 +2316,10 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		}
 		if asker := clientMachine(r); in.Submit != nil && c.submitOff(asker) {
 			http.Error(w, fmt.Sprintf("%s can't make itself trusted. %s", asker, submitFix(asker)), http.StatusForbidden)
+			return
+		}
+		if asker := clientMachine(r); in.AcceptLabels != nil && c.submitOff(asker) {
+			http.Error(w, fmt.Sprintf("%s can't change which jobs a machine accepts: it isn't trusted. %s", asker, submitFix(asker)), http.StatusForbidden)
 			return
 		}
 		from := "the CLI or MCP"
@@ -2314,6 +2338,9 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		}
 		if in.Submit != nil && err == nil {
 			err = c.SetSubmit(r.PathValue("name"), *in.Submit, from)
+		}
+		if in.AcceptLabels != nil && err == nil {
+			err = c.SetAcceptLabels(r.PathValue("name"), *in.AcceptLabels, from)
 		}
 		if in.AutoSleepAfterSec != nil && err == nil {
 			err = c.SetAutoSleepAfter(r.PathValue("name"), time.Duration(*in.AutoSleepAfterSec)*time.Second, from)
@@ -2385,7 +2412,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		c.liftDrain(gen, "takt drain --cancel")
 		writeJSON(w, map[string]string{"status": "running"}, nil)
 	})))
-	mux.HandleFunc("GET /jobs/{id}/wait", withVersion(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /jobs/{id}/wait", withVersion(c.onlyKnown(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		j, err := c.Wait(r.Context(), id)
 		if err != nil && r.Context().Err() != nil {
@@ -2415,10 +2442,10 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			return
 		}
 		writeJSON(w, j, err)
-	}))
-	mux.HandleFunc("GET /jobs/{id}/artifacts", withVersion(c.serveArtifacts))
+	})))
+	mux.HandleFunc("GET /jobs/{id}/artifacts", withVersion(c.onlyKnown(c.serveArtifacts)))
 	mux.HandleFunc("DELETE /jobs/{id}/artifacts", withVersion(c.serveArtifacts))
-	mux.HandleFunc("GET /jobs/{id}/logs", withVersion(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /jobs/{id}/logs", withVersion(c.onlyKnown(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("follow") != "" {
 			offset, _ := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
 			c.followLog(w, r, r.PathValue("id"), max(offset, 0))
@@ -2435,7 +2462,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		}
 		defer f.Close()
 		_, _ = io.Copy(w, f)
-	}))
+	})))
 	mux.HandleFunc("POST /jobs/{id}/cancel", withVersion(func(w http.ResponseWriter, r *http.Request) {
 		reason := "cancelled by user"
 		if r.URL.Query().Get("why") == "interrupted" {

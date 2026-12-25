@@ -242,7 +242,7 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 	}
 	body, _ := json.Marshal(spec)
 	var started worker.WinVMStarted
-	err = c.hub.Call(ctx, host.Name, []string{"windows-vm", "start"}, bytes.NewReader(body), logFile, &started)
+	err = c.hub.Call(ctx, host.Name, append([]string{"windows-vm", "start"}, worker.LabelsArg(j.Labels)...), bytes.NewReader(body), logFile, &started)
 	if err != nil && strings.Contains(err.Error(), "refused") {
 		c.tokens.drop(name)
 		if budget > 0 {
@@ -309,7 +309,7 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 	if j.Canary != "" {
 		// The VM's worker is a fresh one: it needs the staged build too, as
 		// the host did, or a canary job could never run on Windows.
-		if err := c.fetchCanary(ctx, vm, j.Canary); err != nil {
+		if err := c.fetchCanary(ctx, vm, j.Canary, j.Labels); err != nil {
 			c.handleInfraFailure(j, host, "canary build on the Windows VM: "+err.Error(), 0)
 			return true
 		}
@@ -317,7 +317,7 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 	if !c.grantLaunch(&j, host, name, false) {
 		return true
 	}
-	if err := c.remoteFor(vm).StartDetachedJob(ctx, req); err != nil {
+	if err := c.remoteForJob(vm, j).StartDetachedJob(ctx, req); err != nil {
 		c.handleInfraFailure(j, host, "start on the Windows VM: "+err.Error(), 0)
 		return true
 	}

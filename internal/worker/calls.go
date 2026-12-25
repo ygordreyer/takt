@@ -28,7 +28,7 @@ func Handler(name string) http.Handler {
 // link. They run in the worker's own process; a job's runner is the one
 // thing started apart, so the job outlives a worker restart.
 func Calls(name string) map[string]link.Command {
-	return map[string]link.Command{
+	calls := map[string]link.Command{
 		// probe [fresh]: the machine as it is now; fresh reads its power
 		// settings again instead of reusing a recent reading.
 		"probe": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
@@ -198,7 +198,25 @@ func Calls(name string) map[string]link.Command {
 		"windows-image-retry": func(context.Context, []string, io.Reader, io.Writer) (any, error) {
 			return nil, RetryWindowsImage()
 		},
+		// accept-labels <label>...: take only jobs with these labels; none
+		// takes every job.
+		"accept-labels": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+			return nil, setAcceptLabels(args)
+		},
 	}
+	// Every call that brings something of a job here.
+	for _, call := range []string{"start", "mirror-haves", "receive-bundle", "receive-snapshot", "fetch-canary"} {
+		calls[call] = labelled(calls[call])
+	}
+	startVM := labelled(calls["windows-vm"])
+	stopVM := calls["windows-vm"]
+	calls["windows-vm"] = func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+		if len(args) > 0 && args[0] == "stop" {
+			return stopVM(ctx, args, in, out)
+		}
+		return startVM(ctx, args, in, out)
+	}
+	return calls
 }
 
 // ReapRequest is what the coordinator sends to reap: the attempts it still

@@ -811,6 +811,10 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	if err != nil {
 		fatal(usageErr(sub, "--"+err.Error()))
 	}
+	labels, err := model.ParseLabels(o.labels...)
+	if err != nil {
+		fatal(usageErr(sub, "--"+err.Error()))
+	}
 	memMB := 0
 	if *mem != "" {
 		var ok bool
@@ -868,6 +872,7 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	jobReq := model.Job{
 		Isolation:    *o.isolation,
 		Rerun:        rerun,
+		Labels:       labels,
 		Command:      commandStr,
 		WorkDir:      *cwd,
 		Env:          resolvedEnv,
@@ -931,6 +936,9 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	// runInPlace runs the job here under a scope with the same memory cap,
 	// and says so, when no coordinator answered: the work still gets done.
 	runInPlace := func(err error) {
+		if why := worker.LabelsRefused(jobReq.Labels); why != "" {
+			fatal(fmt.Errorf("%w; and it can't run here meanwhile: this machine %s", err, why))
+		}
 		fmt.Fprintln(os.Stderr, runsHereLine(err, jobReq.Needs.MemMB, verbose))
 		res := worker.Exec(context.Background(), worker.ExecRequest{
 			JobID:      fmt.Sprintf("local-%d", time.Now().Unix()),
@@ -1522,8 +1530,9 @@ func runMachineSet(stateDir string, args []string) {
 	o := defineMachineSetFlags(fs)
 	parseFlags("machine set", fs, rest)
 	noArgs("machine set", fs.Args())
-	powerFlags := 0
+	powerFlags, acceptSet := 0, false
 	fs.Visit(func(f *flag.Flag) {
+		acceptSet = acceptSet || f.Name == "accept-labels"
 		if f.Name == "wake-command" || f.Name == "sleep-command" {
 			powerFlags++
 		}
@@ -1557,13 +1566,27 @@ func runMachineSet(stateDir string, args []string) {
 	if err != nil {
 		fatal(usageErr("machine set", err.Error()))
 	}
-	if !set && !values.any() && powerFlags == 0 {
+	accept, err := model.ParseLabels(*o.acceptLabels)
+	if err != nil {
+		fatal(usageErr("machine set", "--accept-labels: "+err.Error()))
+	}
+	if !set && !values.any() && powerFlags == 0 && !acceptSet {
 		fatal(usageErr("machine set", "say what to turn on or off"))
 	}
-	if name == "" && (values.any() || *auto != "" || *interactive != "" || *windows != "" || *macos != "" || *linuxVM != "" || *submit != "") {
+	if name == "" && (acceptSet || values.any() || *auto != "" || *interactive != "" || *windows != "" || *macos != "" || *linuxVM != "" || *submit != "") {
 		fatal(usageErr("machine set", "name the machine: takt machine set MACHINE ..."))
 	}
 	client := coord.NewClient(stateDir)
+	if acceptSet {
+		if err := client.SetAcceptLabels(context.Background(), name, accept); err != nil {
+			fatal(machineErr(name, err))
+		}
+		if len(accept) == 0 {
+			fmt.Printf("takt: %s accepts every job\n", name)
+		} else {
+			fmt.Printf("takt: %s accepts only jobs labelled %s\n", name, strings.Join(accept, ", "))
+		}
+	}
 	if powerFlags == 2 {
 		if err := client.SetPowerCommands(context.Background(), name, *o.wakeCommand, *o.sleepCommand); err != nil {
 			fatal(machineErr(name, err))

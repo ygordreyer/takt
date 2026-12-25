@@ -15,7 +15,7 @@ type runOptions struct {
 	isolation, rerun, priority, mem, features, name, cwd, group, canary, fromHook, machine *string
 	cores, gpuMem, timeout                                                                 *int
 	here, noCache, detach, asJSON, quiet                                                   *bool
-	artifacts, env, with                                                                   stringListFlag
+	artifacts, env, with, labels                                                           stringListFlag
 }
 
 func defineRunFlags(fs *flag.FlagSet) *runOptions {
@@ -26,6 +26,7 @@ func defineRunFlags(fs *flag.FlagSet) *runOptions {
 	o.gpuMem = fs.Int("gpu-mem", 0, "GPU memory it needs, in MB (without it: what its past runs used)")
 	o.isolation = fs.String("isolation", "", "Execution policy: auto (default), isolated (project container or VM), native (trusted host), sandbox (MXC)")
 	o.rerun = fs.String("rerun", "", "When Takt may run it again after its machine failed, slept or went away: always, before-start (only when nothing of it ran yet) or never. Without it, the fleet's default (takt fleet), which starts as always")
+	fs.Var(&o.labels, "label", "What it is, such as work or personal (repeatable). Only machines that accept every label get anything of it: its files, its history, its log")
 	o.features = fs.String("feature", "", "What it needs, comma-separated: darwin, windows (windows-vm for a fresh Windows VM, windows-native for a Windows machine of the fleet), xcode, ios-simulator, browser, arm64, amd64, or a GPU capability (cuda, nvenc, vaapi, vulkan, opengl, rocm, metal). Never a machine")
 	o.priority = fs.String("priority", "P1", "P0 landing, P1 checks (the default), P2 explore, P3 idle. A P2 or P3 job that waits 30 minutes moves up one class")
 	o.timeout = fs.Int("timeout", 3600, "Stop it after this many seconds (default 3600)")
@@ -159,7 +160,7 @@ type machineSetOptions struct {
 	auto, jobs, interactive, windows, macos, linuxVM *string
 	// submit is --trusted (--submit before): whether commands there may
 	// use and change the rest of the fleet.
-	submit *string
+	submit, acceptLabels *string
 	// The values beside the switches: "" is not asked, "default" Takt's own.
 	autoAfter, keepCores, keepMem *string
 }
@@ -175,6 +176,7 @@ func defineMachineSetFlags(fs *flag.FlagSet) *machineSetOptions {
 		keepCores:    fs.String("interactive-cores", "", "How many cores Interactive mode keeps free, from 1 to all but one (default: 2, or 1 on a machine with 4 or fewer)"),
 		keepMem:      fs.String("interactive-mem", "", "How much memory Interactive mode keeps free, such as 8G, from 1G to all but 1G (default: 4G)"),
 		submit:       fs.String("trusted", "", "Trust commands on it with the rest of the fleet. On by default. When off, its jobs automatically stay on that machine with the requested isolation, no --here flag needed. Commands there can still read status and wait on their own jobs, but can't cancel others' jobs, sleep and wake other machines, change their settings, or add and remove machines. Any trusted machine changes it for any machine; one that isn't trusted can't make itself trusted"),
+		acceptLabels: fs.String("accept-labels", "", "Take only jobs whose every label is in this comma-separated list, and never a job without a label. Nothing of another job reaches the machine. An empty value takes every job. Jobs running there finish"),
 		windows:      fs.String("windows", "", "Run Windows jobs there in VMs (x86_64 Linux with KVM, or Windows). Off by default. Off deletes its Windows image"),
 		macos:        fs.String("macos", "", "Use host tools (native), enable the optional Xcode VM alongside MXC (on, about 71 GB), or disable shipped macOS jobs (off)"),
 		linuxVM:      fs.String("linux-vm", "", "Enable a Linux VM for containers on Mac or Windows (off by default)"),
@@ -261,7 +263,7 @@ var commands = []*command{
 		usage: []string{"takt run [options] -- COMMAND...", "takt run [options] JOB"},
 		flags: func(fs *flag.FlagSet) { defineRunFlags(fs) },
 		options: []optionGroup{
-			{"What the job needs", []string{"name NAME", "mem SIZE", "cores N", "gpu-mem MB", "feature LIST", "isolation MODE", "priority CLASS", "timeout SECONDS", "rerun POLICY"}},
+			{"What the job needs", []string{"name NAME", "mem SIZE", "cores N", "gpu-mem MB", "feature LIST", "isolation MODE", "priority CLASS", "timeout SECONDS", "rerun POLICY", "label NAME"}},
 			{"Where it runs", []string{"here", "cwd DIR", "with DIR"}},
 			{"What it takes and brings back", []string{"env NAME[=VALUE]", "artifact PATH"}},
 			{"Alongside other jobs", []string{"group ID", "no-cache"}},
@@ -407,13 +409,14 @@ var commands = []*command{
 			"takt machine set build-box --windows on --auto-sleep on",
 			"takt machine set build-box --auto-sleep-after 30m",
 			"takt machine set guest-laptop --trusted off",
+			"takt machine set home-server --accept-labels personal",
 			"takt machine set burst-1 --wake-command 'gcloud compute instances start burst-1 --zone europe-west4-a' --sleep-command 'gcloud compute instances stop burst-1 --zone europe-west4-a'",
 		},
 		usage: []string{"takt machine set MACHINE OPTION on|off...", "takt machine set MACHINE OPTION VALUE..."},
 		flags: func(fs *flag.FlagSet) { defineMachineSetFlags(fs) },
 		options: []optionGroup{
 			{"Overflow workers", []string{"wake-command COMMAND", "sleep-command COMMAND"}},
-			{"How Takt uses it", []string{"jobs on|off", "auto-sleep on|off", "auto-sleep-after TIME", "interactive on|off", "interactive-cores N", "interactive-mem SIZE"}},
+			{"How Takt uses it", []string{"jobs on|off", "auto-sleep on|off", "auto-sleep-after TIME", "interactive on|off", "interactive-cores N", "interactive-mem SIZE", "accept-labels LIST"}},
 			{"What it may ask of the fleet", []string{"trusted on|off"}},
 			{"What it runs in VMs", []string{"windows on|off", "macos native|on|off", "linux-vm on|off"}},
 		},

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 type Job struct {
 	Isolation  string
 	Rerun      string // always, before-start or never
+	Labels     []string
 	Name       string
 	Run        string
 	RunsOn     []string // needs, never machines: darwin, xcode, cuda, vaapi, arm64...
@@ -389,6 +391,12 @@ func (p *ymlParser) job(name string, n *yaml.Node) (Job, error) {
 					err = p.errf(v, key, "%v", perr)
 				}
 			}
+		case "labels":
+			if j.Labels, err = p.list(v, key); err == nil {
+				if _, perr := model.ParseLabels(j.Labels...); perr != nil {
+					err = p.errf(v, key, "%v", perr)
+				}
+			}
 		case "runs-on":
 			j.RunsOn, err = p.list(v, key)
 			for _, l := range j.RunsOn {
@@ -527,6 +535,7 @@ func (nj Job) Apply(j *model.Job) {
 	if j.Rerun == "" {
 		j.Rerun = nj.Rerun
 	}
+	j.Labels = append(slices.Clone(j.Labels), nj.Labels...)
 	j.NamedJob = nj.Name
 	if j.Command == "" {
 		j.Command = nj.Run

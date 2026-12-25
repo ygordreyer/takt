@@ -19,6 +19,7 @@ import (
 const queueNeverVetoes = "Takt queues work across your machines; it never vetoes a task. Submit work and wait for the result rather than skipping verification."
 
 type SubmitInput struct {
+	Labels     []string `json:"labels,omitempty" jsonschema:"what the job is, such as work or personal: only machines that accept every label get anything of it"`
 	Rerun      string   `json:"rerun,omitempty" jsonschema:"when Takt may run it again after its machine failed or went away: always, before-start (only when nothing of it ran yet) or never; without it, the fleet's default"`
 	Isolation  string   `json:"isolation,omitempty" jsonschema:"auto (default), isolated (project image or VM), native (trusted host), sandbox (MXC)"`
 	Command    string   `json:"command,omitempty" jsonschema:"Shell command to execute (or give job instead)"`

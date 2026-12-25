@@ -163,6 +163,7 @@ func submitJob(ctx context.Context, client *coord.Client, in SubmitInput, reques
 	job := model.Job{
 		Isolation:   in.Isolation,
 		Rerun:       in.Rerun,
+		Labels:      in.Labels,
 		Command:     in.Command,
 		WorkDir:     in.WorkDir,
 		Env:         in.Env,

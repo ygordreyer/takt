@@ -122,6 +122,9 @@ What the job needs:
                       slept or went away: always, before-start (only when
                       nothing of it ran yet) or never. Without it, the
                       fleet's default (takt fleet), which starts as always
+  --label NAME        What it is, such as work or personal (repeatable).
+                      Only machines that accept every label get anything of
+                      it: its files, its history, its log
 
 Where it runs:
   --here              Run on this machine, in your checkout as it is. Only
@@ -458,6 +461,7 @@ Examples:
   takt machine set build-box --windows on --auto-sleep on
   takt machine set build-box --auto-sleep-after 30m
   takt machine set guest-laptop --trusted off
+  takt machine set home-server --accept-labels personal
   takt machine set burst-1 --wake-command 'gcloud compute instances start burst-1 --zone europe-west4-a' --sleep-command 'gcloud compute instances stop burst-1 --zone europe-west4-a'
 
 Usage:
@@ -491,6 +495,11 @@ How Takt uses it:
   --interactive-mem SIZE
                       How much memory Interactive mode keeps free, such as
                       8G, from 1G to all but 1G (default: 4G)
+  --accept-labels LIST
+                      Take only jobs whose every label is in this
+                      comma-separated list, and never a job without a label.
+                      Nothing of another job reaches the machine. An empty
+                      value takes every job. Jobs running there finish
 
 What it may ask of the fleet:
   --trusted on|off    Trust commands on it with the rest of the fleet. On by

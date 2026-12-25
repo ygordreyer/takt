@@ -459,6 +459,10 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		cg = scopeCgroup(unit)
 	}
 	cg = jobCgroupDir(unit, cg)
+	capped := false // the kernel holds the job to a cap
+	if cg != "" {
+		_, capped = cgroupLimitBytes(cg)
+	}
 	if scoped && req.MemMB > 0 {
 		setOOMGroup(cg)
 	}
@@ -604,19 +608,27 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 	if exitErr, ok := err.(*exec.ExitError); ok {
 		res.ExitCode = exitErr.ExitCode()
 		ws, hasWS := exitErr.Sys().(syscall.WaitStatus)
-		sigKill := (hasWS && ws.Signaled() && ws.Signal() == syscall.SIGKILL) || res.ExitCode == 137 || res.ExitCode == -1
+		if hasWS && ws.Signaled() && ws.Signal() == syscall.SIGKILL {
+			res.ExitCode = 137 // as a shell says it
+		}
+		sigKill := res.ExitCode == 137 || res.ExitCode == -1
 		if kills > 0 {
 			return res // settleOOMKills makes it a cap hit
 		}
-		// Killed near its cap with no kill counted (the cgroup went before
-		// its count was read): the cap all the same.
-		if req.MemMB > 0 && ctx.Err() == nil && sigKill && (res.PeakMemMB == 0 || res.PeakMemMB >= limitMB*85/100) {
+		// Killed near its cap with no kill counted, or before anything was
+		// read and with its capped cgroup gone too: the cap all the same.
+		// Without either, a missing reading says nothing: anyone may have
+		// killed it, or it exits like that by itself, and it ends as any
+		// other failed job.
+		nearCap := res.PeakMemMB > 0 && res.PeakMemMB >= limitMB*85/100
+		uncounted := res.PeakMemMB == 0 && capped && !isDirPath(cg)
+		if req.MemMB > 0 && ctx.Err() == nil && sigKill && (nearCap || uncounted) {
 			res.ExitCode = 137
 			res.FailReason = capReason(limitMB, "")
 			return res
 		}
-		if res.ExitCode == 137 || res.ExitCode == 143 {
-			res.InfraError = fmt.Sprintf("signal exit %d", res.ExitCode)
+		if res.ExitCode == 143 {
+			res.InfraError = "signal exit 143"
 		}
 		return res
 	}

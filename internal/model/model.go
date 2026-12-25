@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"strings"
+	"takt.now/takt/internal/program"
 	"time"
 
 	"takt.now/takt/internal/power"
@@ -51,8 +52,11 @@ func ParsePriority(s string) (Priority, error) {
 type JobState string
 
 const (
-	StateQueued    JobState = "queued"
-	StateRunning   JobState = "running"
+	StateQueued  JobState = "queued"
+	StateRunning JobState = "running"
+	// StateStarting is only shown (Job.Shown), never stored: running, but
+	// its command hasn't started.
+	StateStarting  JobState = "starting"
 	StateDone      JobState = "done"
 	StateFailed    JobState = "failed"
 	StateCancelled JobState = "cancelled"
@@ -188,6 +192,10 @@ type Machine struct {
 	AcceptLabels    []string `json:"accept_labels,omitempty"`
 	AcceptLabelsSet bool     `json:"accept_labels_set,omitempty"`
 	ChecksLabels    bool     `json:"checks_labels,omitempty"`
+	// AsksToStart: a job's command there waits for the coordinator's word.
+	// Tools says of each program asked about whether a job there finds it.
+	AsksToStart bool            `json:"asks_to_start,omitempty"`
+	Tools       map[string]bool `json:"tools,omitempty"`
 	// ProvesGone: its worker can prove that nothing of a job is left, which
 	// a seat needs (seats.go).
 	ProvesGone   bool           `json:"proves_gone,omitempty"`
@@ -499,6 +507,9 @@ func (m Machine) HasFeature(f string) bool {
 	f = GPUCapability(f)
 	if name, ok := strings.CutPrefix(f, "on:"); ok {
 		return name == m.Name || (name == m.Hostname && m.Hostname != "")
+	}
+	if name, ok := program.ToolName(f); ok {
+		return m.Tools[name]
 	}
 	for _, have := range m.Features {
 		if GPUCapability(have) == f { // a worker from before advertised gpu too
@@ -958,20 +969,30 @@ type Job struct {
 	WindowsEnv   []string       `json:"windows_env,omitempty"`   // takt.yml windows.env, as sorted NAME=value
 	Container    *Container     `json:"container,omitempty"`     // Set when the job runs in a Docker container
 	Artifacts    []string       `json:"artifacts,omitempty"`
-	Detached     bool           `json:"detached,omitempty"`      // True for `takt run --detach`; false for a waiting `takt run`
-	Canary       string         `json:"canary,omitempty"`        // run with this staged takt build (deploy canary)
-	NoCache      bool           `json:"no_cache,omitempty"`      // run afresh: attach to no identical job, and run a failed Windows setup again
-	Labels       []string       `json:"labels,omitempty"`        // what it is (labels.go): only machines that accept them all get it
-	InsideJobs   []string       `json:"inside_jobs,omitempty"`   // the jobs its takt run was started in, whose labels it gets (coord/labels.go)
-	Seats        map[string]int `json:"seats,omitempty"`         // the seats it holds while anything of it runs (seats.go)
-	Rerun        string         `json:"rerun,omitempty"`         // always, before-start or never (rerun.go); "" is always
-	Launch       *Launch        `json:"launch,omitempty"`        // its launch permission, for a policy other than always
-	ForwardPorts []int          `json:"forward_ports,omitempty"` // ports its submitter wants to reach (takt run --forward)
-	SubmitterPID int            `json:"submitter_pid,omitempty"`
-	WaitReason   string         `json:"wait_reason,omitempty"` // Populated live in Status() for queued jobs
-	WaitRoom     string         `json:"wait_room,omitempty"`   // with WaitReason: what the machines it could use lack, when only room holds it (no job-specific needs)
-	WaitShort    string         `json:"wait_short,omitempty"`  // with WaitReason: it in a few words for the dashboard ("workstation full · server full", "needs cuda")
-	WaitsOn      []string       `json:"waits_on,omitempty"`    // with WaitReason: the machines it waits for that Takt gave up waking, so the dashboard asks a person to turn them on
+	Detached     bool           `json:"detached,omitempty"`    // True for `takt run --detach`; false for a waiting `takt run`
+	Canary       string         `json:"canary,omitempty"`      // run with this staged takt build (deploy canary)
+	NoCache      bool           `json:"no_cache,omitempty"`    // run afresh: attach to no identical job, and run a failed Windows setup again
+	Labels       []string       `json:"labels,omitempty"`      // what it is (labels.go): only machines that accept them all get it
+	InsideJobs   []string       `json:"inside_jobs,omitempty"` // the jobs its takt run was started in, whose labels it gets (coord/labels.go)
+	Seats        map[string]int `json:"seats,omitempty"`       // the seats it holds while anything of it runs (seats.go)
+	Rerun        string         `json:"rerun,omitempty"`       // always, before-start or never (rerun.go); "" is always
+	Launch       *Launch        `json:"launch,omitempty"`      // its launch permission, for a policy other than always
+	// Starting: it is placed, and its command hasn't started yet.
+	Starting bool `json:"starting,omitempty"`
+	// Permit is the coordinator's word on its attempt's start, where its
+	// worker asks for it.
+	Permit *Permit `json:"permit,omitempty"`
+	// Withdrawn: it was cancelled before anything of it started, and never
+	// will start.
+	Withdrawn bool `json:"withdrawn,omitempty"`
+	// Missing are the machines that lack the program its command begins with.
+	Missing      map[string]MissingProgram `json:"missing,omitempty"`
+	ForwardPorts []int                     `json:"forward_ports,omitempty"` // ports its submitter wants to reach (takt run --forward)
+	SubmitterPID int                       `json:"submitter_pid,omitempty"`
+	WaitReason   string                    `json:"wait_reason,omitempty"` // Populated live in Status() for queued jobs
+	WaitRoom     string                    `json:"wait_room,omitempty"`   // with WaitReason: what the machines it could use lack, when only room holds it (no job-specific needs)
+	WaitShort    string                    `json:"wait_short,omitempty"`  // with WaitReason: it in a few words for the dashboard ("workstation full · server full", "needs cuda")
+	WaitsOn      []string                  `json:"waits_on,omitempty"`    // with WaitReason: the machines it waits for that Takt gave up waking, so the dashboard asks a person to turn them on
 	// With WaitReason: nothing ends the wait by itself; a person has to
 	// change a setting, set a machine up or bring one back.
 	WaitNeedsPerson bool              `json:"wait_needs_person,omitempty"`
@@ -983,6 +1004,7 @@ type Job struct {
 	RequestedBy     string            `json:"requested_by,omitempty"` // Requesting agent/session (e.g. "Claude Code (w1:pBV)", "Antigravity")
 	SecretNames     []string          `json:"secret_names,omitempty"`
 	SealedSecrets   map[string]string `json:"-"` // In-memory only: machineName -> base64 NaCl sealed box; never persisted.
+	UnderSeat       bool              `json:"-"` // In-memory only, set by the coordinator for placement: a job that holds a seat may wait for it, so it goes first (coord/seatinside.go).
 	SealedFor       []string          `json:"-"` // In-memory only, set by the coordinator for placement: the machines holding a box of its secrets. nil places it anywhere.
 	Kind            string            `json:"kind"`
 	// Family is what its command runs and the features it needs ("bin/rails

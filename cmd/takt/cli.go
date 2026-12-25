@@ -556,11 +556,20 @@ const exitCodesText = `takt exits with:
   2    the command line is wrong: an unknown command, option or argument
   3    there's no such job, machine or join code
   4    no coordinator answered, or this machine is in no fleet
-  75   the job is still queued and only a person can end its wait
-       (takt run and takt wait, when they print to no terminal)
+  69   no machine that could run the job has the program its command begins
+       with, so nothing was started
+  75   only a person can end the job's wait (takt run and takt wait, when
+       they print to no terminal). It stays queued, except in takt run
+       with --rerun before-start or never: there it will not run. Also a
+       job that waits for a seat that a job it runs in holds, when it
+       can't have it: it never runs. And a before-start or never job
+       that was taken out of the queue because the coordinator heard
+       nothing from its takt run for a minute
   76   the job was interrupted: its machine failed, slept or was needed, and
-       its rerun policy keeps Takt from running it again
+       its rerun policy keeps Takt from running it again; or takt run
+       stopped waiting and can't tell whether it started or still will
   130  you interrupted it (Ctrl-C)
+  143  it was ended by SIGTERM
 
 takt run, takt wait and takt logs -f exit with their job's own code.
 When Takt itself can't run the job, they exit 1 and print a line that

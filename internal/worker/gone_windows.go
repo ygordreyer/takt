@@ -2,8 +2,6 @@ package worker
 
 // bootID: Windows has no id of its own for a boot, so a restart proves
 // nothing here by itself. It needn't: the runner ends with it.
-func bootID() string { return "" }
-
 // watchTree has nothing to record: the runner holds the one handle to the
 // job's Job Object, which ends every process in it when the runner ends
 // (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).

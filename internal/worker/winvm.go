@@ -552,7 +552,7 @@ func runWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) ExecResu
 		return ExecResult{ExitCode: 1, InfraError: "this machine's Windows image isn't ready"}
 	}
 	markUsed(filepath.Join(dir, "last-used"))
-	if err := req.launch(); err != nil {
+	if err := req.launch(ctx); err != nil {
 		return refusedLaunch(err)
 	}
 	if req.WindowsSetup != "" || len(req.WindowsEnv) > 0 {

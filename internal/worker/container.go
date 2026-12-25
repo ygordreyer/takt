@@ -866,9 +866,9 @@ func runInContainer(ctx context.Context, req ExecRequest, repoRoot string, out i
 	}
 
 	if why := tidyBeforeJob(out); why != "" { // before a build or a pull fills the disk further
-		return ExecResult{ExitCode: 1, InfraError: why}
+		return req.withoutRoom(why)
 	}
-	if err := req.launch(); err != nil { // the image may be the project's own build
+	if err := req.launch(ctx); err != nil { // the image may be the project's own build
 		return refusedLaunch(err)
 	}
 	image, err := ensureImage(ctx, repoRoot, project, &c, req.openedSecrets, registryFor(req), out)

@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS machine_order (
 		return err
 	}
 	for _, stmt := range []string{
+		`ALTER TABLE seat_grants ADD COLUMN under TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE job_history ADD COLUMN project TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE job_history ADD COLUMN avg_cpu_cores REAL NOT NULL DEFAULT 0`,
 		`ALTER TABLE job_history ADD COLUMN peak_cpu_cores REAL NOT NULL DEFAULT 0`,

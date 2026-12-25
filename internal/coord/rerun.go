@@ -57,6 +57,9 @@ func (c *Coordinator) mayRunAgain(j *model.Job, wait time.Duration) (bool, strin
 	if !j.LaunchUsed() {
 		return true, ""
 	}
+	if c.refuseStart(j) {
+		return true, ""
+	}
 	l := *j.Launch
 	if l.NoProof || l.Attempt != j.Attempt() {
 		return false, "it may have started"
@@ -70,6 +73,14 @@ func (c *Coordinator) mayRunAgain(j *model.Job, wait time.Duration) (bool, strin
 	case l.Acked && !res.Known:
 		return false, fmt.Sprintf("it may have started, and %s has no record of it any more", l.Machine)
 	}
+	if err := c.recordVoid(j, l); err != nil {
+		return false, "Takt couldn't record that it hadn't started: " + err.Error()
+	}
+	return true, ""
+}
+
+// recordVoid notes that permission l of j was taken back unused.
+func (c *Coordinator) recordVoid(j *model.Job, l model.Launch) error {
 	l.Void = true
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -78,11 +89,10 @@ func (c *Coordinator) mayRunAgain(j *model.Job, wait time.Duration) (bool, strin
 		cur.Launch = &l
 		err = c.store.SaveJobDurably(cur)
 	}
-	if err != nil {
-		return false, "Takt couldn't record that it hadn't started: " + err.Error()
+	if err == nil {
+		j.Launch = &l
 	}
-	j.Launch = &l
-	return true, ""
+	return err
 }
 
 // revokeLaunch takes the permission of a job's attempt back from machine,

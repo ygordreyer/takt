@@ -35,6 +35,9 @@ func runStatus(stateDir string, args []string) {
 	recheckSetup(ctx, client, &st)
 	cancel()
 	if *asJSON {
+		for i := range st.Running {
+			st.Running[i].State = st.Running[i].Shown()
+		}
 		printJSON(st)
 		return
 	}
@@ -165,7 +168,7 @@ func writeOwnJobs(w io.Writer, st model.StatusSummary, caller model.Caller, now 
 		if name == "" {
 			name = j.Command
 		}
-		t.add(j.ID, string(j.State), clip(name, 32), ownJobDetail(j, now, verbose))
+		t.add(j.ID, string(j.Shown()), clip(name, 32), ownJobDetail(j, now, verbose))
 	}
 	t.write(w, "  ")
 }

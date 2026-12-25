@@ -23,6 +23,7 @@ import (
 // ExecRequest is passed to `takt worker exec` as JSON on stdin or in-process.
 type ExecRequest struct {
 	wrapper                    []string // the program and first arguments its processes start through (jobWrapper)
+	startWith                  []string // what waits for the permission in the job's own process (starter)
 	sandboxHelper, sandboxRoot string
 	sandboxObjects             []string
 	NativeMac                  bool     `json:"native_mac,omitempty"`
@@ -67,7 +68,7 @@ type ExecRequest struct {
 	// HoldsSeat: it holds a seat, which is free again once nothing of it
 	// is left (gone.go).
 	HoldsSeat bool        `json:"holds_seat,omitempty"`
-	gate      *launchGate // the attempt's launch permission (launch.go)
+	gate      *launchGate // the attempt's launch permission (permission.go)
 	// With are the repositories the job builds against (takt run --with),
 	// checked out beside its own, which then sits at RepoPath under the
 	// job's root (gitship.Layout).
@@ -91,6 +92,9 @@ type ExecRequest struct {
 
 	// ForwardPorts are the ports the submitter wants to reach (takt run
 	// --forward); Ports is what each became on this machine (assignPorts).
+	// AsksToStart: its first process waits for the coordinator's word
+	// (permission.go).
+	AsksToStart  bool           `json:"asks_to_start,omitempty"`
 	ForwardPorts []int          `json:"forward_ports,omitempty"`
 	Ports        []forward.Port `json:"ports,omitempty"`
 
@@ -109,16 +113,25 @@ type ExecRequest struct {
 
 // ExecResult is the final status of a worker execution.
 type ExecResult struct {
-	ExitCode      int     `json:"exit_code"`
-	PeakMemMB     int     `json:"peak_mem_mb"`
-	SidecarPeakMB int     `json:"sidecar_peak_mb,omitempty"`
-	AvgCPUCores   float64 `json:"avg_cpu_cores,omitempty"`
-	PeakCPUCores  float64 `json:"peak_cpu_cores,omitempty"`
-	PrepareSec    float64 `json:"prepare_sec,omitempty"`
-	CheckoutSec   float64 `json:"checkout_sec,omitempty"` // checking the snapshot out, where that is its own step (a Windows job)
-	RunSec        float64 `json:"run_sec,omitempty"`
-	InfraError    string  `json:"infra_error,omitempty"`
-	FailReason    string  `json:"fail_reason,omitempty"`
+	// MissingProgram: the command begins with this program, which isn't on
+	// this machine, so nothing of the job ran and nothing of this attempt
+	// ever will. ToolHere: the machine's own jobs would find it, so it is
+	// this job's search path that lacks it.
+	MissingProgram string `json:"missing_program,omitempty"`
+	ToolHere       bool   `json:"tool_here,omitempty"`
+	// NoRoom is the disk that was too full for the job, so nothing of it
+	// ran. With LaunchVoid as its InfraError nothing of the attempt ever will.
+	NoRoom        *model.VMDisk `json:"no_room,omitempty"`
+	ExitCode      int           `json:"exit_code"`
+	PeakMemMB     int           `json:"peak_mem_mb"`
+	SidecarPeakMB int           `json:"sidecar_peak_mb,omitempty"`
+	AvgCPUCores   float64       `json:"avg_cpu_cores,omitempty"`
+	PeakCPUCores  float64       `json:"peak_cpu_cores,omitempty"`
+	PrepareSec    float64       `json:"prepare_sec,omitempty"`
+	CheckoutSec   float64       `json:"checkout_sec,omitempty"` // checking the snapshot out, where that is its own step (a Windows job)
+	RunSec        float64       `json:"run_sec,omitempty"`
+	InfraError    string        `json:"infra_error,omitempty"`
+	FailReason    string        `json:"fail_reason,omitempty"`
 	// OOMKills is how many of the job's processes the kernel killed at its
 	// memory cap while the job went on (memory.events' oom_kill).
 	OOMKills int `json:"oom_kills,omitempty"`
@@ -169,6 +182,8 @@ func Probe(name string, freshPower bool) model.Machine {
 		Version:     model.BuildVersion,
 	}
 	m.ProvesGone = true // it answers gone
+	m.AsksToStart = true
+	m.Tools = toolsHere()
 	if accept, err := acceptLabels(); err == nil {
 		m.AcceptLabels, m.ChecksLabels = accept, true
 	}
@@ -391,7 +406,7 @@ func runMacJob(ctx context.Context, req ExecRequest, out io.Writer) ExecResult {
 		return ExecResult{ExitCode: 1, InfraError: "macOS VMs aren't ready on this Mac yet"}
 	}
 	if why := tidyBeforeJob(out); why != "" { // a VM clone needs room
-		return ExecResult{ExitCode: 1, InfraError: why}
+		return req.withoutRoom(why)
 	}
 	root, workDir, _, err := checkoutJob("", req, req.RemoteGitURL, false, out)
 	if err != nil {

@@ -108,7 +108,7 @@ func RunDetached(dir string) int {
 		writeResultFile(dir, ExecResult{ExitCode: 1, InfraError: "open output.log: " + err.Error()})
 		return 1
 	}
-	req.gate = &launchGate{dir: dir}
+	req.gate = &launchGate{dir: dir, asks: req.AsksToStart, runner: os.Getpid()}
 	if req.HoldsSeat { // the coordinator asks later whether all of it is gone
 		if err := startTree(dir); err != nil {
 			writeResultFile(dir, ExecResult{ExitCode: 1, InfraError: "record the job's processes: " + err.Error()})

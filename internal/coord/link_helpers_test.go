@@ -130,7 +130,7 @@ func waitFor(t *testing.T, what string, within time.Duration, ok func() bool) {
 // its takt build): the machine running the tests isn't a test's to change,
 // so a test worker answers them without doing anything.
 func testWorkerCalls(name string) map[string]link.Command {
-	jobs := map[string]bool{"probe": true, "labelled": true, "start": true, "attach": true, "stop": true, "reap": true,
+	jobs := map[string]bool{"probe": true, "labelled": true, "start": true, "start-asking": true, "start-state": true, "permit": true, "tools": true, "attach": true, "stop": true, "reap": true,
 		"receive-bundle": true, "collect-artifacts": true, "mirror-haves": true, "receive-snapshot": true}
 	calls := worker.Calls(name)
 	for k := range calls {

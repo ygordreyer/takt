@@ -91,7 +91,7 @@ type labelsKey struct{}
 // this machine doesn't accept before it reads its input. Such a call made
 // without labels is one for a job without any.
 func checkLabels(calls map[string]link.Command) {
-	carried := []string{"start", "mirror-haves", "receive-bundle", "receive-snapshot", "fetch-canary", "windows-vm"}
+	carried := []string{"start", "start-asking", "mirror-haves", "receive-bundle", "receive-snapshot", "fetch-canary", "windows-vm"}
 	for _, name := range carried {
 		run := calls[name]
 		calls[name] = func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {

@@ -2,7 +2,6 @@ package worker
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,32 +51,6 @@ func syncDir(dir string) {
 		_ = d.Sync()
 		_ = d.Close()
 	}
-}
-
-// launchGate is the runner's side of an attempt's permission.
-type launchGate struct {
-	dir  string
-	used bool
-}
-
-// launch uses the attempt's permission, once per runner however many steps
-// ask. Every runner calls it right before the first process the project
-// controls, and runs nothing when it fails. A job run without a runner
-// directory (takt run while no coordinator answers) has no gate.
-func (req *ExecRequest) launch() error {
-	g := req.gate
-	if g == nil || g.used {
-		return nil
-	}
-	err := createOnce(g.dir, launchFile, launchStarted)
-	if errors.Is(err, os.ErrExist) {
-		return errLaunchVoid
-	}
-	if err != nil {
-		return fmt.Errorf("record the job's start: %w", err)
-	}
-	g.used = true
-	return nil
 }
 
 // refusedLaunch is the result of an attempt whose launch failed.

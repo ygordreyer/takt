@@ -191,11 +191,16 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 	}
 
 	refusals := make([]sched.Refusal, len(could))
+	person := true
 	for i, m := range could {
 		refusals[i] = sched.Refuse(m.Machine, used[m.Name], j, n, now)
 		if refusals[i] == (sched.Refusal{}) {
 			refusals[i] = sched.Refusal{State: "has room; starts in a moment", Busy: true}
 		}
+		// A full disk with no job left on the machine: its worker removed
+		// what it could already.
+		stuck := refusals[i].State == sched.DiskFullState && used[m.Name].Jobs == 0
+		person = person && (!refusals[i].Busy || stuck)
 	}
 
 	// One machine can run it (--here, the operator's pin, or the only one
@@ -209,7 +214,7 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 		return waitWords{
 			why:    withNeeds("waits for "+label+": "+sched.Refusal{State: r.State, Need: r.Need}.String(), "; "),
 			short:  oneMachineSentence(label, r, n),
-			person: !r.Busy,
+			person: person,
 		}
 	}
 
@@ -241,7 +246,7 @@ func refusalWords(j model.Job, n model.Needs, machines []model.MachineStatus, us
 			}
 		}
 	}
-	w := waitWords{why: strings.Join(parts, " · "), person: !slices.ContainsFunc(refusals, func(r sched.Refusal) bool { return r.Busy })}
+	w := waitWords{why: strings.Join(parts, " · "), person: person}
 	if needs == "" && len(roomParts) > 0 {
 		w.room = strings.Join(roomParts, " · ")
 	}

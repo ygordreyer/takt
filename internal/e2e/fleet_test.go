@@ -66,8 +66,15 @@ func TestMain(m *testing.M) {
 // went away.
 const offlineWait = 4 * time.Second
 
+// offlineEnv is another such wait, for a coordinator that is away long
+// enough for the machines to slow down their dialing.
+const offlineEnv = "E2E_OFFLINE_WAIT"
+
 func runCoordinator(addr string) {
 	coord.LinkReattachWait = offlineWait
+	if d, err := time.ParseDuration(os.Getenv(offlineEnv)); err == nil {
+		coord.LinkReattachWait = d
+	}
 	coord.LidStopWait = 3 * time.Second
 	coord.RequeueStopWait = 8 * time.Second
 	c, err := coord.New(coord.Config{StateDir: os.Getenv("TAKT_STATE_DIR"), ReapInterval: 2 * time.Second})

@@ -620,9 +620,12 @@ func Plan(snap Snapshot) []Action {
 	used := UsageOf(snap.Machines, snap.Running, snap.History, now)
 	// What jobs held this round for a machine being woken will take on it.
 	waking := map[string]Usage{}
-	// Queue order: priority, aged (see queuePriority), then age.
+	// Queue order: those a seat's holder waits for, then priority, aged (see queuePriority), then age.
 	queued := append([]model.Job(nil), snap.Queued...)
 	sort.SliceStable(queued, func(i, j int) bool {
+		if queued[i].UnderSeat != queued[j].UnderSeat {
+			return queued[i].UnderSeat
+		}
 		pi, pj := queuePriority(queued[i], now), queuePriority(queued[j], now)
 		if pi != pj {
 			return pi > pj

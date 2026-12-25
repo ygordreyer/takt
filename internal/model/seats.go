@@ -58,6 +58,10 @@ type SeatGrant struct {
 	Machine   string         `json:"machine"`
 	Seats     map[string]int `json:"seats"`
 	GrantedAt time.Time      `json:"granted_at"`
+	// Under names, by seat, the attempt around this one whose seat it runs
+	// under (coord/seatinside.go), and UnderJob its job.
+	Under    map[string]string `json:"-"`
+	UnderJob string            `json:"under_job,omitempty"`
 	// Acked: the worker answered the start, so an attempt it knows
 	// nothing of any more did run.
 	Acked bool `json:"acked,omitempty"`

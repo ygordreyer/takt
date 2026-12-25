@@ -48,6 +48,9 @@ func runFleet(stateDir string, args []string) {
 			if g.Machine != "" {
 				line += " on " + g.Machine
 			}
+			if g.UnderJob != "" {
+				line += ", under the seat of job " + g.UnderJob
+			}
 			if g.Waiting != "" {
 				line += ", which is over: " + g.Waiting
 			}
@@ -66,6 +69,8 @@ func runFleet(stateDir string, args []string) {
 		switch f.Name {
 		case "rerun-default":
 			ch.RerunDefault = o.rerunDefault
+		case "start-limit":
+			ch.StartLimit = o.startLimit
 		case "seats":
 			ch.Seats = o.seats
 		default:
@@ -91,7 +96,11 @@ func printFleet(s coord.FleetSettings) {
 	if seats == "" {
 		seats = "none"
 	}
-	fmt.Printf("%-15s %s\n%-15s %s\n", "rerun-default", rerun, "seats", seats)
+	limit := s.StartLimit
+	if limit == "" {
+		limit = coord.DefaultStartLimit.String() + " (Takt's own)"
+	}
+	fmt.Printf("%-15s %s\n%-15s %s\n%-15s %s\n", "rerun-default", rerun, "start-limit", limit, "seats", seats)
 	printMemorySettings(s.MemorySettings)
 }
 

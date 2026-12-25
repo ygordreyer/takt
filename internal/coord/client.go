@@ -496,12 +496,14 @@ func (c *Client) Submit(ctx context.Context, j model.Job) (model.Job, error) {
 func (c *Client) Wait(ctx context.Context, jobID string) (model.Job, error) {
 	backoff := 200 * time.Millisecond
 	for {
-		var out model.Job
-		err := c.doJSON(ctx, "GET", "/jobs/"+jobID+"/wait", nil, &out)
-		if err == nil {
+		out, again, err := c.waitOnce(ctx, jobID)
+		switch {
+		case err == nil && !again:
 			return out, nil
-		}
-		if ctx.Err() != nil || !isTransientCoordError(err) {
+		case err == nil:
+			backoff = 200 * time.Millisecond
+			continue
+		case ctx.Err() != nil || !again:
 			return model.Job{}, err
 		}
 		// Coordinator may be restarting (e.g. deploy-local); reconnect and keep waiting.

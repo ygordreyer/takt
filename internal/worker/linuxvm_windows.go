@@ -350,7 +350,7 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 	req.Registry = registryFor(req)
 	vr.Request = req
 	payload, _ := json.Marshal(vr)
-	if err := req.launch(); err != nil {
+	if err := req.launch(ctx); err != nil {
 		return refusedLaunch(err)
 	}
 	cmd := wslCmd(ctx, wslExecArgs(wslUser, bin, "worker", "vm-container")...)

@@ -74,13 +74,13 @@ Docs: https://takt.now
 
 Run a command as a Takt job and wait for it.
 
-Takt ships your Git working tree, including uncommitted changes. Portable jobs use the project image or an offline Linux MXC sandbox. macOS and Windows jobs use MXC or a VM. Local execution requires --here. The log streams here. When the job ends, takt run prints what it used and exits with the command's exit code. When the job waits on something only a person can change, such as a machine with Run jobs here off, and nothing prints to a terminal, it stops waiting after 30 seconds: it says why and exits 75, and the job stays queued.
+Takt ships your Git working tree, including uncommitted changes. Portable jobs use the project image or an offline Linux MXC sandbox. macOS and Windows jobs use MXC or a VM. Local execution requires --here. The log streams here. When the job ends, takt run prints what it used and exits with the command's exit code. When the job waits on something only a person can change, such as a machine with Run jobs here off, and nothing prints to a terminal, it stops waiting after 30 seconds: it says why and exits 75, and the job stays queued. A job with --rerun before-start or never is taken out of the queue instead, so exit 75 means it never started and never will; if Takt can't confirm that, it exits 76. For such a job Ctrl+C and SIGTERM say whether it had started.
 
 The job's ID comes first, on stderr: "takt: job ID queued". takt wait ID waits for it from anywhere. With --detach, takt run prints "ID STATE" on stdout and returns at once.
 
 A single word that names a job in the project's takt.yml runs that job. Anything else runs as a command.
 
-If the session that ran takt run goes away, Takt cancels its job. A --detach job keeps running on its own.
+If the session that ran takt run goes away, Takt cancels its job; from another computer that takes a minute, and with --rerun always (the default) a job that already runs finishes. A --detach job keeps running on its own.
 
 If no coordinator answers, the job runs in your checkout under its memory cap, and says so. A job for another machine or operating system stops with an error. A refusal always stops the job.
 
@@ -111,8 +111,9 @@ What the job needs:
                       (windows-vm for a fresh Windows VM, windows-native for
                       a Windows machine of the fleet), xcode, ios-simulator,
                       browser, arm64, amd64, or a GPU capability (cuda,
-                      nvenc, vaapi, vulkan, opengl, rocm, metal). Never a
-                      machine
+                      nvenc, vaapi, vulkan, opengl, rocm, metal), or
+                      tool:NAME for a machine that has the program NAME,
+                      like tool:ffmpeg. Never a machine
   --isolation MODE    Execution policy: auto (default), isolated (project
                       container or VM), native (trusted host), sandbox (MXC)
   --priority CLASS    P0 landing, P1 checks (the default), P2 explore, P3
@@ -658,6 +659,10 @@ Jobs:
                       The rerun policy of jobs that set none: always,
                       before-start or never. An empty value goes back to
                       always. Jobs already submitted keep theirs
+  --start-limit TIME  How long a job's command may take to start once its
+                      files are on the machine (30s). Past it the job goes
+                      to another machine that can take it. off lets it wait
+                      there
   --seats LIST        Every seat the fleet has, as name=count separated by
                       commas. This replaces the list; an empty value has
                       none
@@ -1296,11 +1301,20 @@ takt exits with:
   2    the command line is wrong: an unknown command, option or argument
   3    there's no such job, machine or join code
   4    no coordinator answered, or this machine is in no fleet
-  75   the job is still queued and only a person can end its wait
-       (takt run and takt wait, when they print to no terminal)
+  69   no machine that could run the job has the program its command begins
+       with, so nothing was started
+  75   only a person can end the job's wait (takt run and takt wait, when
+       they print to no terminal). It stays queued, except in takt run
+       with --rerun before-start or never: there it will not run. Also a
+       job that waits for a seat that a job it runs in holds, when it
+       can't have it: it never runs. And a before-start or never job
+       that was taken out of the queue because the coordinator heard
+       nothing from its takt run for a minute
   76   the job was interrupted: its machine failed, slept or was needed, and
-       its rerun policy keeps Takt from running it again
+       its rerun policy keeps Takt from running it again; or takt run
+       stopped waiting and can't tell whether it started or still will
   130  you interrupted it (Ctrl-C)
+  143  it was ended by SIGTERM
 
 takt run, takt wait and takt logs -f exit with their job's own code.
 When Takt itself can't run the job, they exit 1 and print a line that

@@ -115,7 +115,7 @@ func runContainerInLinuxVM(ctx context.Context, req ExecRequest, repoRoot string
 	// Mac's, which travels on stdin only like the secrets.
 	req.Registry = registryFor(req)
 	payload, _ := json.Marshal(vmJobRequest{Request: req, RepoRoot: repoRoot, ObjectsDir: req.objectsDir, WithObjects: req.withObjects})
-	if err := req.launch(); err != nil {
+	if err := req.launch(ctx); err != nil {
 		return refusedLaunch(err)
 	}
 	// The job's log comes back on stderr, its result alone on stdout.
@@ -671,7 +671,7 @@ func runVMContainer() int {
 func runVMJob(ctx context.Context, vr vmJobRequest, out io.Writer) ExecResult {
 	ownedVM = true
 	if why := vmJobDiskRefusal(ctx, out); why != "" {
-		return ExecResult{ExitCode: 1, InfraError: why}
+		return vr.Request.withoutRoom(why)
 	}
 	req := vr.Request
 	if req.Registry != nil {

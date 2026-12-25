@@ -995,8 +995,19 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	// session's display, bus and compositor, so a job that needs them finds them.
 	jobReq.TakeHereSession(os.LookupEnv)
 
-	j, err := client.Submit(context.Background(), jobReq)
+	submitCtx, sigs, submitted := context.Background(), (*stopSignals)(nil), func() {}
+	if block && jobReq.Rerun != model.RerunAlways {
+		sigs = catchStopSignals()
+		submitCtx, submitted = sigs.duringSubmit()
+	}
+	j, err := client.Submit(submitCtx, jobReq)
+	submitted()
+	var unanswered *coord.SubmitUnansweredError
+	if sigs != nil && errors.As(err, &unanswered) {
+		exitUnknown(unanswered.JobID, "the coordinator stopped answering as it took it")
+	}
 	if err != nil {
+		sigs.exitIfCaught()
 		if block && runHereWithoutCoordinator(err, jobReq, thisMachineNames()) {
 			runInPlace(err)
 			return
@@ -1027,12 +1038,12 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 		case *o.quiet:
 			fmt.Println(j.ID)
 		default:
-			fmt.Printf("%s %s\n", j.ID, j.State)
+			fmt.Printf("%s %s\n", j.ID, j.Shown())
 		}
 		return
 	}
-	stopSaying := sayWhyItWaits(stateDir, j.ID, noOneWatches())
-	stopCtrlC := cancelOnCtrlC(stateDir, j.ID)
+	stopSaying := sayWhyItWaits(stateDir, j.ID, noOneWatches(), j.RunsOnce())
+	stopCtrlC := cancelOnSignal(stateDir, j, sigs)
 	stopForward := forwardWhile(stateDir, j.ID, forwards)
 	done, err := coord.NewClient(stateDir).Wait(context.Background(), j.ID)
 	stopCtrlC()
@@ -1040,6 +1051,10 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	stopForward()
 	if err != nil {
 		fatal(err)
+	}
+	if done.Withdrawn && done.Reason == coord.ReasonCallerGone {
+		fmt.Fprintf(os.Stderr, "takt: the coordinator heard nothing from here for too long and took %s out of the queue (exit %d). It never started and never will, so you can run it again.\n", done.ID, exitNeedsPerson)
+		os.Exit(exitNeedsPerson)
 	}
 	if logs, err := coord.NewClient(stateDir).Logs(context.Background(), done.ID); err == nil && logs != "" {
 		fmt.Print(logs)
@@ -1051,6 +1066,8 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	}
 	if usage := done.UsageSummary(); usage != "" {
 		fmt.Fprintf(os.Stderr, "takt: %s %s (%s; %s)\n", done.ID, done.State, detail, usage)
+	} else if done.Machine == "" {
+		fmt.Fprintf(os.Stderr, "takt: %s %s (%s)\n", done.ID, done.State, detail)
 	} else {
 		fmt.Fprintf(os.Stderr, "takt: %s %s on %s in %.1fs (%s)\n",
 			done.ID, done.State, done.Where(), ranSeconds(done), detail)
@@ -1068,7 +1085,7 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 // in: its id and how to wait for it from elsewhere. A detached submit's
 // stdout stays "<id> <state>" for scripts.
 func submittedLine(j model.Job, block bool) string {
-	line := fmt.Sprintf("takt: job %s %s", j.ID, j.State)
+	line := fmt.Sprintf("takt: job %s %s", j.ID, j.Shown())
 	if j.Kind != "" {
 		line += fmt.Sprintf(" (%s)", j.Kind)
 	}
@@ -1100,10 +1117,13 @@ func deliverArtifacts(stateDir string, j model.Job) int {
 // agent that ran this, often behind a pipe that holds the line above back,
 // would wait out its whole timeout. With handBack, after handBackAfter of
 // such a wait the command says so and exits exitNeedsPerson; the job stays
-// queued.
-func sayWhyItWaits(stateDir, id string, handBack bool) (stop func()) {
+// queued. With once, a job that may run only once, it is taken out of the
+// queue first, so that exit means it never runs.
+func sayWhyItWaits(stateDir, id string, handBack, once bool) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		said := ""
 		var stuckSince time.Time
 		t := time.NewTicker(10 * time.Second)
@@ -1135,12 +1155,21 @@ func sayWhyItWaits(stateDir, id string, handBack bool) (stop func()) {
 			case stuckSince.IsZero():
 				stuckSince = time.Now()
 			case handBack && time.Since(stuckSince) >= handBackAfter && ctx.Err() == nil:
-				fmt.Fprint(os.Stderr, handBackText(id, said))
+				if once && !giveUp(stateDir, id, said) {
+					stuckSince = time.Time{} // it is on a machine now: follow it
+					continue
+				}
+				if !once {
+					fmt.Fprint(os.Stderr, handBackText(id, said))
+				}
 				os.Exit(exitNeedsPerson)
 			}
 		}
 	}()
-	return cancel
+	return func() {
+		cancel()
+		<-done // it may be giving up, and says how that ended
+	}
 }
 
 // handBackAfter is how long a job may wait on a person before a takt run
@@ -1161,35 +1190,6 @@ func handBackText(id, why string) string {
 		id, why, exitNeedsPerson, id, id)
 }
 
-// cancelOnCtrlC stops job id, until stop is called, when someone presses
-// Ctrl+C in the takt run that waits for it, telling the coordinator so:
-// takt status then says "you stopped it (Ctrl+C)", not that the run
-// ended. takt run exits 130. Without it the job ended all the same, once
-// the coordinator saw the process gone.
-func cancelOnCtrlC(stateDir, id string) (stop func()) {
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, os.Interrupt)
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-done:
-			return
-		case <-ch:
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := coord.NewClient(stateDir).CancelInterrupted(ctx, id)
-		cancel()
-		if err == nil {
-			fmt.Fprintf(os.Stderr, "\ntakt: stopped %s (Ctrl+C)\n", id)
-		}
-		os.Exit(exitInterrupted)
-	}()
-	return func() {
-		signal.Stop(ch)
-		close(done)
-	}
-}
-
 // ranSeconds is how long j ran, 0 when it never started (it failed before
 // it ran, or ended attached to a job that did).
 func ranSeconds(j model.Job) float64 {
@@ -1204,7 +1204,7 @@ func runWait(stateDir string, args []string) {
 	asJSON := defineJSONFlag(fs)
 	parseFlags("wait", fs, args)
 	id := oneArg("wait", fs.Args(), "give the job's ID")
-	stopSaying := sayWhyItWaits(stateDir, id, noOneWatches())
+	stopSaying := sayWhyItWaits(stateDir, id, noOneWatches(), false)
 	j, err := coord.NewClient(stateDir).Wait(context.Background(), id)
 	stopSaying()
 	if err != nil {
@@ -1261,7 +1261,7 @@ func jobOutcome(j model.Job) string {
 	case j.State == model.StateFailed:
 		return "failed"
 	}
-	return string(j.State)
+	return string(j.Shown())
 }
 
 // jobExit is the code takt exits with for j: its own, 1 when it failed

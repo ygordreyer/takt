@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +22,8 @@ import (
 // for whatever reason, the grant stays until its machine's worker proves
 // that nothing of it is left (settleSeats): a lost link, a cancelled job or
 // a coordinator that restarted proves nothing. Someone who knows better can
-// free it by hand (takt fleet free-seat).
+// free it by hand (takt fleet free-seat). A job inside another one shares
+// that one's seat (seatinside.go).
 
 const seatsKey = "seats"
 
@@ -66,21 +68,6 @@ func (c *Coordinator) checkSeats(j model.Job) error {
 	return nil
 }
 
-// seatsFreeLocked counts the seats no attempt holds.
-func (c *Coordinator) seatsFreeLocked() (map[string]int, error) {
-	free, err := c.seatTotals()
-	if err != nil {
-		return nil, err
-	}
-	grants, err := c.store.SeatGrants()
-	for _, g := range grants {
-		for name, n := range g.Seats {
-			free[name] -= n
-		}
-	}
-	return free, err
-}
-
 // seatWait says which seat j waits for, or "".
 func seatWait(j model.Job, free map[string]int) string {
 	for name, n := range j.Seats {
@@ -92,30 +79,48 @@ func seatWait(j model.Job, free map[string]int) string {
 }
 
 // waitForSeatsLocked splits off the queued jobs that no free seat is left
-// for; they take no part in this tick's placement.
-func (c *Coordinator) waitForSeatsLocked(queued []model.Job) (rest []model.Job, waiting map[string]string) {
-	waiting = map[string]string{}
-	var free map[string]int
-	var err error
-	for _, j := range queued {
-		if len(j.Seats) > 0 {
-			if free == nil && err == nil {
-				free, err = c.seatsFreeLocked()
-			}
-			why := ""
-			if err != nil {
-				why = "waits for a seat: they can't be counted: " + err.Error()
-			} else {
-				why = seatWait(j, free)
-			}
-			if why != "" {
-				waiting[j.ID] = why
+// for; they take no part in this tick's placement. Those that get one from
+// a job they run in are placed where that one is.
+func (c *Coordinator) waitForSeatsLocked(queued []model.Job, machines []model.Machine, history map[string]model.HistoryStats) (rest []model.Job, waiting map[string]string) {
+	c.borrows = map[string]borrower{}
+	if !slices.ContainsFunc(queued, func(j model.Job) bool { return len(j.Seats) > 0 }) {
+		return queued, nil
+	}
+	book, err := c.seatBook()
+	whys := map[string]string{}
+	for {
+		rest, waiting = nil, map[string]string{}
+		var short []model.Job
+		for _, j := range queued {
+			if len(j.Seats) == 0 {
+				rest = append(rest, j)
 				continue
 			}
+			if err != nil {
+				waiting[j.ID] = "waits for a seat: they can't be counted: " + err.Error()
+				continue
+			}
+			w, never := book.borrowerOf(j, machines, history, time.Now())
+			whys[j.ID] = never
+			if w.machine != "" {
+				c.borrows[j.ID] = w
+			}
+			if why := book.lack(j, w.under); why != "" {
+				waiting[j.ID] = why
+				short = append(short, j)
+				continue
+			}
+			if w.machine != "" {
+				j = w.pin(j)
+			}
+			rest = append(rest, j)
 		}
-		rest = append(rest, j)
+		refused := c.refuseInsideLocked(book, book.deadlocked(short, c.borrows), whys)
+		if refused == "" {
+			return rest, waiting
+		}
+		queued = slices.DeleteFunc(slices.Clone(queued), func(j model.Job) bool { return j.ID == refused })
 	}
-	return rest, waiting
 }
 
 // startLocked saves that j started, with the seats it takes; a reason it
@@ -125,12 +130,18 @@ func (c *Coordinator) startLocked(j model.Job) string {
 		_ = c.store.SaveJob(j)
 		return ""
 	}
-	free, err := c.seatsFreeLocked() // others may have started this tick
+	book, err := c.seatBook() // others may have started this tick
 	if err == nil {
-		if why := seatWait(j, free); why != "" {
+		w := c.borrows[j.ID]
+		for _, key := range w.under {
+			if !book.runs[key] {
+				return "waits for a seat: the job it runs in just ended"
+			}
+		}
+		if why := book.lack(j, w.under); why != "" {
 			return why
 		}
-		err = c.store.StartWithSeats(j)
+		err = c.store.StartWithSeats(j, w.under)
 	}
 	if err != nil {
 		return "waits for a seat: it can't be recorded: " + err.Error()
@@ -140,15 +151,14 @@ func (c *Coordinator) startLocked(j model.Job) string {
 
 // settleSeats frees the seats of attempts that are over and gone.
 func (c *Coordinator) settleSeats() {
-	grants, err := c.store.SeatGrants()
+	book, err := c.seatBook()
 	if err != nil {
 		return
 	}
-	for _, g := range grants {
-		if c.holdsRun(g) {
+	for key, g := range book.grants {
+		if book.runs[key] || len(book.borrowers(g)) > 0 {
 			continue
 		}
-		key := worker.AttemptKey(g.JobID, g.Attempt)
 		c.mu.Lock()
 		next := c.seatAsk[key]
 		due := !time.Now().Before(next.at)
@@ -224,10 +234,19 @@ func (c *Coordinator) attemptGone(g model.SeatGrant) (bool, string) {
 // aren't free yet.
 func (c *Coordinator) SeatHolders() ([]model.SeatGrant, error) {
 	grants, err := c.store.SeatGrants()
+	if err != nil {
+		return nil, err
+	}
+	book, err := c.seatBook()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for i, g := range grants {
-		if !c.holdsRun(g) {
+		for _, key := range g.Under {
+			grants[i].UnderJob = book.grants[key].JobID
+		}
+		if inner := book.borrowers(g); len(inner) > 0 && !c.holdsRun(g) {
+			grants[i].Waiting = "job " + joinAnd(inner) + " runs under it"
+		} else if !c.holdsRun(g) {
 			grants[i].Waiting = c.seatAsk[worker.AttemptKey(g.JobID, g.Attempt)].why
 			if grants[i].Waiting == "" {
 				grants[i].Waiting = "asking " + g.Machine + " whether anything of it is left"
@@ -240,18 +259,21 @@ func (c *Coordinator) SeatHolders() ([]model.SeatGrant, error) {
 // FreeSeat gives back the seats of a job that is over, on someone's word
 // that nothing of it is left.
 func (c *Coordinator) FreeSeat(jobID, from string) error {
-	grants, err := c.store.SeatGrants()
+	book, err := c.seatBook()
 	if err != nil {
 		return err
 	}
 	held := false
-	for _, g := range grants {
+	for _, g := range book.grants {
 		if g.JobID != jobID {
 			continue
 		}
 		held = true
 		if c.holdsRun(g) {
 			return fmt.Errorf("job %s still runs on %s; cancel it first", jobID, g.Machine)
+		}
+		if inner := book.borrowers(g); len(inner) > 0 {
+			return fmt.Errorf("job %s runs under the seat of job %s; free or cancel that one first", joinAnd(inner), jobID)
 		}
 		if err := c.store.FreeSeats(g.JobID, g.Attempt); err != nil {
 			return err

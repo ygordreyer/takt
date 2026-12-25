@@ -88,7 +88,7 @@ func JobLine(j Job, own bool, now time.Time) string {
 	if !own && j.Project != "" {
 		line += " (" + j.Project + ")"
 	}
-	line += " " + string(j.State)
+	line += " " + string(j.Shown())
 	switch {
 	case j.State == StateRunning:
 		if w := j.Where(); w != "" {

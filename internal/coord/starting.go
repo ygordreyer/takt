@@ -109,6 +109,10 @@ func (c *Coordinator) grantStart(jobID string, attempt int) bool {
 func (c *Coordinator) refuseStart(j *model.Job) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.refuseStartLocked(j)
+}
+
+func (c *Coordinator) refuseStartLocked(j *model.Job) bool {
 	cur, ok, err := c.store.GetJob(j.ID)
 	if err != nil || !ok || cur.Attempt() != j.Attempt() || !cur.Unpermitted() || cur.Launch != nil && cur.Launch.NoProof {
 		return false

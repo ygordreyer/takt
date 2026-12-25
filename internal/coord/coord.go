@@ -146,6 +146,7 @@ type Coordinator struct {
 	drainGen        int      // which drain draining belongs to, so an old one's timer lifts nothing newer
 	stopping        bool
 	startedAt       time.Time
+	aloneSince      map[string]time.Time // jobs nobody waits for, though someone should (callers.go)
 	reapInterval    time.Duration
 	reapFn          func(ctx context.Context, m model.Machine, keep []string, grace time.Duration) ([]string, error)
 	probing         map[string]bool                                                   // machines with a probe under way
@@ -890,6 +891,9 @@ const (
 	// ReasonRunEnded: its takt run ended (closed, killed) before the job
 	// did, and nobody else waits for it.
 	ReasonRunEnded = "its takt run ended"
+	// ReasonCallerGone: the same for a takt run on another computer, which
+	// only its silence tells.
+	ReasonCallerGone = "nobody has waited for it for a minute: its takt run ended or lost the network"
 )
 
 func (c *Coordinator) scheduleTick() {
@@ -913,6 +917,8 @@ func (c *Coordinator) scheduleTick() {
 	warm, _ := c.store.WarmImages()
 	memory := c.memoryPolicy()
 
+	silent := c.silentCallersLocked(running, queued)
+
 	// Enforce timeouts from original StartedAt and drop running non-detached orphans across restarts.
 	var activeRunning []model.Job
 	for _, r := range running {
@@ -924,6 +930,9 @@ func (c *Coordinator) scheduleTick() {
 			c.cancelLocked(r.ID, ReasonRunEnded, "cancelled")
 			continue
 		}
+		if silent[r.ID] && c.endSilentLocked(r) {
+			continue
+		}
 		activeRunning = append(activeRunning, r)
 	}
 	running = activeRunning
@@ -932,6 +941,9 @@ func (c *Coordinator) scheduleTick() {
 	// Filter out attached duplicates and orphaned queued jobs whose submitter died.
 	var realQueued []model.Job
 	for _, j := range queued {
+		if silent[j.ID] && c.endSilentLocked(j) {
+			continue
+		}
 		if j.AttachedTo != "" {
 			continue
 		}
@@ -942,18 +954,6 @@ func (c *Coordinator) scheduleTick() {
 			if j.SubmitterPID > 0 && !processAlive(j.SubmitterPID) {
 				j.State = model.StateCancelled
 				j.Reason = ReasonRunEnded
-				j.WasteCause = "cancelled"
-				j.EndedAt = time.Now()
-				_ = c.store.SaveJob(j)
-				c.releaseAttachedLocked(j)
-				c.notifyWaitersLocked(j)
-				continue
-			}
-			// For queued non-detached jobs without a local SubmitterPID (e.g. MCP/remote HTTP),
-			// keep them across a 2-minute startup grace period so waiters can reconnect after restart.
-			if j.SubmitterPID <= 0 && time.Since(c.startedAt) >= 2*time.Minute && time.Since(j.CreatedAt) >= 2*time.Minute && len(c.waiters[j.ID]) == 0 {
-				j.State = model.StateCancelled
-				j.Reason = "orphan: waiter did not reconnect after restart grace period"
 				j.WasteCause = "cancelled"
 				j.EndedAt = time.Now()
 				_ = c.store.SaveJob(j)
@@ -1934,6 +1934,7 @@ func (c *Coordinator) Wait(ctx context.Context, jobID string) (model.Job, error)
 	}
 	ch := make(chan model.Job, 1)
 	c.waiters[jobID] = append(c.waiters[jobID], ch)
+	delete(c.aloneSince, jobID)
 	c.mu.Unlock()
 
 	select {
@@ -2507,7 +2508,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 	})))
 	mux.HandleFunc("GET /jobs/{id}/wait", withVersion(c.onlyKnown(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		j, err := c.Wait(r.Context(), id)
+		j, err := c.waitRound(r.Context(), id, r.URL.Query().Get("round"))
 		if err != nil && r.Context().Err() != nil {
 			// Never cancel queued jobs when the coordinator itself is draining/restarting,
 			// or when the local submitter process is still alive (it will reconnect).
@@ -2526,8 +2527,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 				}
 				if cur.Submitter != "" {
 					// Another machine's wait crosses the network and may
-					// drop and come back; the tick cancels the job once no
-					// one has waited on it for a while.
+					// drop and come back: its job lives on a lease (callers.go).
 					return
 				}
 				_ = c.Cancel(id, ReasonRunEnded)

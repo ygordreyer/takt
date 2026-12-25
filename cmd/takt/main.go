@@ -1052,6 +1052,10 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	if err != nil {
 		fatal(err)
 	}
+	if done.Withdrawn && done.Reason == coord.ReasonCallerGone {
+		fmt.Fprintf(os.Stderr, "takt: the coordinator heard nothing from here for too long and took %s out of the queue (exit %d). It never started and never will, so you can run it again.\n", done.ID, exitNeedsPerson)
+		os.Exit(exitNeedsPerson)
+	}
 	if logs, err := coord.NewClient(stateDir).Logs(context.Background(), done.ID); err == nil && logs != "" {
 		fmt.Print(logs)
 	}

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"takt.now/takt/internal/forward"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/paths"
 	"takt.now/takt/internal/registry"
@@ -78,6 +79,11 @@ type ExecRequest struct {
 	// reaches the coordinator's registry: one on the coordinator's own
 	// machine, or in the Mac's Linux VM. Empty means the worker's link.
 	Registry *registry.Access `json:"registry,omitempty"`
+
+	// ForwardPorts are the ports the submitter wants to reach (takt run
+	// --forward); Ports is what each became on this machine (assignPorts).
+	ForwardPorts []int          `json:"forward_ports,omitempty"`
+	Ports        []forward.Port `json:"ports,omitempty"`
 
 	// objectsDir is the mirror's objects a container checkout borrows (never serialized).
 	objectsDir string

@@ -251,9 +251,10 @@ func serveOnce(ctx context.Context, cfg WorkerConfig, hello Hello, handler http.
 	// connection; a link quiet for 30 seconds is pinged, and dropped when
 	// the ping goes unanswered.
 	srv := &http.Server{
-		Handler:     handler,
-		Protocols:   new(http.Protocols),
-		HTTP2:       &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second},
+		Handler:   handler,
+		Protocols: new(http.Protocols),
+		// Each forwarded connection (package forward) is a stream of its own.
+		HTTP2:       &http.HTTP2Config{MaxConcurrentStreams: 2000, SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second},
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	srv.Protocols.SetUnencryptedHTTP2(true)

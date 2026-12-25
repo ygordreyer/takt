@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -60,6 +61,26 @@ func Calls(name string) map[string]link.Command {
 			}
 			res.PeakGPUMemMB = max(res.PeakGPUMemMB, gpuPeakMB(sanitizeUnit(args[0])))
 			return res, nil
+		},
+		// ports <job> <attempt>: the ports the attempt listens on.
+		"ports": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+			if len(args) != 2 {
+				return nil, errArgs
+			}
+			attempt, _ := strconv.Atoi(args[1])
+			return jobPorts(args[0], attempt)
+		},
+		// forward <job> <attempt> <port> <name> <new|resume>: carry the
+		// submitter's connection of that name to the attempt's port.
+		"forward": func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+			if len(args) != 5 || args[3] == "" {
+				return nil, errArgs
+			}
+			attempt, _ := strconv.Atoi(args[1])
+			port, _ := strconv.Atoi(args[2])
+			return nil, forwards.Serve(ctx, AttemptKey(args[0], attempt), args[3], args[4] == "resume", func(ctx context.Context) (net.Conn, error) {
+				return dialJobPort(ctx, args[0], attempt, port)
+			}, in, out)
 		},
 		"stop": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
 			if len(args) != 1 {

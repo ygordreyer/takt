@@ -48,9 +48,9 @@ func (s MemorySettings) firstMemMB(j model.Job) int {
 // takes it away where the policy isn't held.
 func promise(s MemorySettings, queued []model.Job, history map[string]model.HistoryStats) {
 	for i := range queued {
-		queued[i].HoldMemMB = 0
+		queued[i].HoldMemMB, queued[i].GuessFloorMB = 0, 0
 		if s.held() {
-			queued[i].HoldMemMB = sched.Promise(queued[i], history, s.firstMemMB(queued[i]))
+			sched.SetPromise(&queued[i], history, s.firstMemMB(queued[i]))
 		}
 	}
 }

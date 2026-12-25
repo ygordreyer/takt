@@ -14,8 +14,8 @@ import (
 // probeCommit is 0 where no commit limit stands apart from memory.
 func probeCommit() int { return 0 }
 
-// probeUnused is Machine.MemUnusedMB of a Mac with totalMB, 0 elsewhere.
-func probeUnused(totalMB int) int {
+// probeUnused is Machine.MemUnusedMB of a Mac, 0 elsewhere.
+func probeUnused() int {
 	if runtime.GOOS != "darwin" {
 		return 0
 	}
@@ -23,39 +23,77 @@ func probeUnused(totalMB int) int {
 	if err != nil {
 		return 0
 	}
-	return unusedMB(string(out), totalMB)
+	return unusedMB(string(out))
+}
+
+// attemptsHeldMB is what the job of each runtime directory uses, measured as
+// its own runner does (treeCap): with what macOS compressed, which leaves a
+// job's resident size just when memory is short. Not known elsewhere, where
+// no job may grow.
+func attemptsHeldMB(attempts map[string]ExecRequest) (map[string]int, bool) {
+	if runtime.GOOS != "darwin" {
+		return nil, false
+	}
+	procs, err := capProcs()
+	if err != nil {
+		return nil, false
+	}
+	held := map[string]int{}
+	for dir := range attempts {
+		runner := readPIDFile(dir)
+		if runner <= 1 {
+			continue
+		}
+		var kb int64
+		for _, p := range procs {
+			if p.ppid == runner {
+				for _, v := range capProcsMemKB(jobTree(procs, p.pid)) {
+					kb += v
+				}
+			}
+		}
+		held[dir] = int(kb >> 10)
+	}
+	return held, true
+}
+
+// memPressureNow is Machine.MemPressure: what macOS says, "" elsewhere.
+func memPressureNow() string {
+	level, _, ok := sysctlMemPressure()
+	if !ok || level <= 1 {
+		return ""
+	}
+	name, _ := darwinPressure(level, 0)
+	return name
 }
 
 var vmStatPageSize = regexp.MustCompile(`page size of (\d+) bytes`)
 
-// unusedMB is totalMB less what programs hold and can't drop, the system,
-// and what the compressor holds, from vm_stat: what Activity Monitor
-// leaves out of Memory Used. 0 when vm_stat doesn't say.
-func unusedMB(vmStat string, totalMB int) int {
+// unusedMB is the free, purgeable and file-backed pages of vm_stat, which
+// macOS gives a program without compressing or swapping anything. Its
+// file-backed pages count the speculative ones already. 0 when vm_stat
+// doesn't say.
+func unusedMB(vmStat string) int {
 	size := vmStatPageSize.FindStringSubmatch(vmStat)
-	if size == nil || totalMB <= 0 {
+	if size == nil {
 		return 0
 	}
 	page, _ := strconv.ParseInt(size[1], 10, 64)
 	pages, found := int64(0), 0
 	for _, line := range strings.Split(vmStat, "\n") {
 		name, count, _ := strings.Cut(line, ":")
-		n, err := strconv.ParseInt(strings.TrimRight(strings.TrimSpace(count), "."), 10, 64)
-		if err != nil {
-			continue
-		}
 		switch name {
-		case "Anonymous pages", "Pages wired down", "Pages occupied by compressor":
-			pages += n
-			found++
-		case "Pages purgeable":
-			pages -= n
+		case "Pages free", "Pages purgeable", "File-backed pages":
+			if n, err := strconv.ParseInt(strings.TrimRight(strings.TrimSpace(count), "."), 10, 64); err == nil {
+				pages += n
+				found++
+			}
 		}
 	}
 	if found < 3 {
 		return 0
 	}
-	return max(totalMB-int(pages*page>>20), 1)
+	return max(int(pages*page>>20), 1)
 }
 
 // stoppedFor is what the job used when it was stopped for the machine's

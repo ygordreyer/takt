@@ -1,6 +1,7 @@
 package coord
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -146,5 +147,62 @@ func TestHeldJobStoppedForRoomIsSizedByWhatItUsed(t *testing.T) {
 	}
 	if next := sched.Promise(got, nil, 4096); next < got.Needs.MemMB {
 		t.Fatalf("runs again with %d MB", next)
+	}
+}
+
+func TestSafetyMemIsOnEveryMachineUnderTheHeldPolicy(t *testing.T) {
+	c := heldCoordinator(t, "")
+	for name, gb := range map[string]int{"large": 48, "small": 8} {
+		if err := c.store.UpsertMachine(model.Machine{Name: name, MemTotalMB: gb * 1024}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held, own, six := MemoryHeld, "", "6G"
+	for _, w := range []struct {
+		change       MemorySettingsChange
+		large, small int
+	}{
+		{MemorySettingsChange{SafetyMem: &six}, 0, 0}, // counts under the held policy only
+		{MemorySettingsChange{MemoryPolicy: &held}, 6 * 1024, 4 * 1024},
+		{MemorySettingsChange{SafetyMem: &own}, 4 * 1024, 2 * 1024},
+	} {
+		if _, err := c.SetFleetSettings(memoryChange(w.change), "test"); err != nil {
+			t.Fatal(err)
+		}
+		ms, err := c.store.ListMachines()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range ms {
+			if want := map[string]int{"large": w.large, "small": w.small}[m.Name]; m.SafetyMemMB != want {
+				t.Errorf("%s leaves %d MB free, want %d", m.Name, m.SafetyMemMB, want)
+			}
+		}
+	}
+}
+
+// A queued job's guess, and what a wait for the processor or for memory
+// reads like.
+func TestWaitWordsOfAComputerWithoutRoom(t *testing.T) {
+	m := model.Machine{Name: "box", OS: "darwin", Arch: "arm64", Cores: 12, MemTotalMB: 48 * 1024, MemAvailMB: 40 * 1024, Online: true, Features: []string{"darwin", "arm64", "macos-native"}}
+	q := []model.Job{{ID: "a", State: model.StateQueued, Command: "./anything-unknown", Needs: model.Needs{Features: []string{"darwin"}}, CreatedAt: time.Now()}}
+	s := MemorySettings{MemoryPolicy: MemoryHeld, UnknownMemMB: DefaultUnknownMemMB, LightMemMB: DefaultLightMemMB, HeavyMemMB: DefaultHeavyMemMB}
+	promise(s, q, nil)
+	if q[0].GuessFloorMB != sched.MinGuessMB {
+		t.Fatalf("an unknown command starts with %d MB at least", q[0].GuessFloorMB)
+	}
+	words := func(m model.Machine) waitWords {
+		return waitWordsFor(q[0], []model.MachineStatus{{Machine: m}}, nil, "", nil, false, time.Now())
+	}
+	starved, short, full := m, m, m
+	starved.CPUCheck = &model.CPUCheck{TookMS: 9000, Waiting: true, Slow: true}
+	short.MemPressure = "warn"
+	full.MemUnusedMB = 5 * 1024
+	for want, m := range map[string]model.Machine{"starved": starved, "memory pressure": short, "needs 2 GB": full} {
+		if w := words(m); !strings.Contains(w.why, want) {
+			t.Errorf("says %q (%q), want %q in it", w.why, w.short, want)
+		} else {
+			t.Logf("%s | %s", w.why, w.short)
+		}
 	}
 }

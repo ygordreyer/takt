@@ -57,18 +57,22 @@ func nativeJobsUsage() (map[string]int, map[string]float64, bool) {
 	return memory, cpu, true
 }
 
-// JOB_OBJECT_QUERY opens only existing Job Objects, with query access.
-func readNativeJobObject(name string) (int, int64) {
+// openJobObject opens an existing Job Object only, with query access.
+func openJobObject(name string) (windows.Handle, bool) {
 	const jobObjectQuery = 0x0004
 	p, err := windows.UTF16PtrFromString(name)
 	if err != nil {
-		return 0, -1
+		return 0, false
 	}
 	handle, _, _ := openUsageJob.Call(jobObjectQuery, 0, uintptr(unsafe.Pointer(p)))
-	if handle == 0 {
+	return windows.Handle(handle), handle != 0
+}
+
+func readNativeJobObject(name string) (int, int64) {
+	job, ok := openJobObject(name)
+	if !ok {
 		return 0, -1
 	}
-	job := windows.Handle(handle)
 	defer windows.CloseHandle(job)
 	var accounting struct {
 		totalUser, totalKernel, periodUser, periodKernel int64

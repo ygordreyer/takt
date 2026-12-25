@@ -683,6 +683,9 @@ Memory:
                       Held: the least memory at which a native macOS or
                       Windows job is stopped, however little it was promised
                       (24G)
+  --safety-mem SIZE   Held: the memory jobs always leave free on a computer,
+                      beside what its programs use (4G, or a quarter of a
+                      small computer's)
   --light-families LIST
                       Held: more programs that are light, comma-separated,
                       such as 'terraform,npm run lint'

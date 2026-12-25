@@ -40,7 +40,7 @@ func (f *fleet) addStarvingMachine(name string) *starving {
 		if err != nil {
 			continue
 		}
-		script := fmt.Sprintf("#!/bin/sh\nif [ -e %[1]s/on ]; then echo $$ >> %[1]s/stopped; kill -STOP $$; fi\nexec %[2]s \"$@\"\n", s.dir, real)
+		script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in true|*\" true\") exec %[2]s \"$@\";; esac # the worker's own test of the processor\nif [ -e %[1]s/on ]; then echo $$ >> %[1]s/stopped; kill -STOP $$; fi\nexec %[2]s \"$@\"\n", s.dir, real)
 		if err := os.WriteFile(filepath.Join(s.dir, tool), []byte(script), 0o755); err != nil {
 			f.t.Fatal(err)
 		}

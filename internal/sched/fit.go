@@ -289,6 +289,7 @@ func refuseSeats(m model.Machine, j model.Job) string {
 // refuseStatic judges cores by the elastic grant: a machine with half of
 // what the job asks can still run it.
 func refuseStatic(m model.Machine, j model.Job, n model.Needs, now time.Time) Refusal {
+	n = guessedOn(m, j, n)
 	// First, and whatever else is wrong: nothing about such a job is this
 	// machine's business.
 	if why := m.RefusesLabels(j.Labels); why != "" {
@@ -491,6 +492,10 @@ const VMDiskGrowingState = "Linux VM is growing its disk"
 var DiskFullState = fmt.Sprintf("has less than %d%% of its disk free", paths.MinFreePercent)
 
 func refuseNow(m model.Machine, u Usage, j model.Job, n model.Needs) Refusal {
+	n = guessedOn(m, j, n)
+	if why := m.CPUStarved(); why != "" {
+		return Refusal{State: "CPU " + why, Busy: true}
+	}
 	if InDockerVM(m, j) && m.VMDiskGrowing() {
 		return Refusal{State: VMDiskGrowingState, Busy: true}
 	}

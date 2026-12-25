@@ -120,11 +120,11 @@ func TestEndToEndTwoMachinesDedupeFailFastAndInfraRetry(t *testing.T) {
 		t.Fatalf("expected slow sibling cancelled by fail-fast, got err=%v state=%s", err, slowDone.State)
 	}
 
-	// 4. Infrastructure failure (exit 137, killed by a signal) retries
+	// 4. Infrastructure failure (exit 143, ended by a signal) retries
 	// automatically on a different machine.
 	marker := filepath.Join(t.TempDir(), "once")
 	retryJob, err := client.Submit(ctx, model.Job{
-		Command:  "if [ ! -f " + marker + " ]; then touch " + marker + "; exit 137; fi; echo ok",
+		Command:  "if [ ! -f " + marker + " ]; then touch " + marker + "; exit 143; fi; echo ok",
 		Kind:     "infra-retry-test",
 		Priority: model.PriorityCheck,
 		Needs:    model.Needs{Cores: 1, MemMB: 128},

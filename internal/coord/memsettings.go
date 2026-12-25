@@ -7,12 +7,13 @@ import (
 	"strings"
 
 	"takt.now/takt/internal/config"
+	"takt.now/takt/internal/store"
 )
 
 // How running jobs' memory counts (memory_policy).
 const (
-	MemoryMeasured = "measured" // by what they use, with room for one surprise: Takt's own
-	MemoryHeld     = "held"     // each is promised its memory until it exits (sched/held.go)
+	MemoryMeasured = "measured"       // by what they use, with room for one surprise: Takt's own
+	MemoryHeld     = store.MemoryHeld // each is promised its memory until it exits (sched/held.go)
 )
 
 // MemorySettings are the fleet settings of the memory policy; an empty one
@@ -27,6 +28,8 @@ type MemorySettings struct {
 	// NativeLimitMB is the least memory at which a native macOS or Windows
 	// job is stopped, however little it was promised.
 	NativeLimitMB int `json:"native_limit_mb,omitempty"`
+	// SafetyMemMB is the least memory jobs leave free on a computer.
+	SafetyMemMB int `json:"safety_mem_mb,omitempty"`
 	// Programs that count in a family beside the ones Takt knows, by name
 	// ("terraform") or name and subcommand ("npm run lint").
 	LightFamilies []string `json:"light_families,omitempty"`
@@ -41,6 +44,7 @@ type MemorySettingsChange struct {
 	LightMem      *string `json:"light_mem,omitempty"`
 	HeavyMem      *string `json:"heavy_mem,omitempty"`
 	NativeLimit   *string `json:"native_limit,omitempty"`
+	SafetyMem     *string `json:"safety_mem,omitempty"`
 	LightFamilies *string `json:"light_families,omitempty"`
 	HeavyFamilies *string `json:"heavy_families,omitempty"`
 }
@@ -53,7 +57,7 @@ const (
 )
 
 const (
-	memoryPolicyKey  = "memory_policy"
+	memoryPolicyKey  = store.MemoryPolicyKey
 	unknownMemKey    = "unknown_mem_mb"
 	lightMemKey      = "light_mem_mb"
 	heavyMemKey      = "heavy_mem_mb"
@@ -78,7 +82,7 @@ func (c *Coordinator) memorySettings() (MemorySettings, error) {
 	}
 	s.MemoryPolicy = read(memoryPolicyKey)
 	s.UnknownMemMB, s.LightMemMB, s.HeavyMemMB = mb(unknownMemKey), mb(lightMemKey), mb(heavyMemKey)
-	s.NativeLimitMB = mb(nativeLimitKey)
+	s.NativeLimitMB, s.SafetyMemMB = mb(nativeLimitKey), mb(store.SafetyMemKey)
 	s.LightFamilies, s.HeavyFamilies = families(read(lightFamiliesKey)), families(read(heavyFamiliesKey))
 	return s, failed
 }
@@ -94,7 +98,7 @@ func (ch MemorySettingsChange) check(set map[string]string) error {
 	for _, size := range []struct {
 		key string
 		v   *string
-	}{{unknownMemKey, ch.UnknownMem}, {lightMemKey, ch.LightMem}, {heavyMemKey, ch.HeavyMem}, {nativeLimitKey, ch.NativeLimit}} {
+	}{{unknownMemKey, ch.UnknownMem}, {lightMemKey, ch.LightMem}, {heavyMemKey, ch.HeavyMem}, {nativeLimitKey, ch.NativeLimit}, {store.SafetyMemKey, ch.SafetyMem}} {
 		if size.v == nil {
 			continue
 		}

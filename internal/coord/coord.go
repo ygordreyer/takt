@@ -1038,7 +1038,7 @@ func (c *Coordinator) scheduleTick() {
 				fmt.Fprintf(os.Stderr, "takt: job %s clamped on %s: %s\n", j.ID, act.Machine, act.ClampNote)
 			}
 			j.HoldMemMB = act.HoldMemMB
-			j.MemLimitMB = sched.NativeLimitMB(machineByName[act.Machine], j, act.HoldMemMB, memory.NativeLimitMB)
+			j.MemLimitMB = sched.NativeLimitMB(machineByName[act.Machine], j, max(act.HoldMemMB, act.GuessMemMB), memory.NativeLimitMB)
 			j.State = model.StateRunning
 			j.Starting, j.Permit = !j.Here, nil
 			if j.LinkWait != "" {
@@ -1287,7 +1287,8 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		ForwardPorts:  j.ForwardPorts,
 	}
 	if j.MemLimitMB > capMem {
-		req.MemLimitMB, req.MemKeepMB = j.MemLimitMB, sched.KeepFreeMB(m)
+		req.MemLimitMB = j.MemLimitMB
+		req.MemKeepMB, req.MemSafetyMB = sched.KeepFreeMB(m)
 		capMem = j.MemLimitMB
 	}
 	if j.RepoID != "" {

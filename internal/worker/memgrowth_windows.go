@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -9,7 +10,33 @@ import (
 )
 
 // probeUnused is 0 where what is available falls as programs grow.
-func probeUnused(int) int { return 0 }
+func probeUnused() int { return 0 }
+
+var (
+	createMemoryNotification = kernel32.NewProc("CreateMemoryResourceNotification")
+	queryMemoryNotification  = kernel32.NewProc("QueryMemoryResourceNotification")
+
+	// lowMemory is the object Windows signals while physical memory is
+	// low, the point from which it trims programs and pages them out.
+	lowMemory = sync.OnceValue(func() uintptr {
+		h, _, _ := createMemoryNotification.Call(0) // LowMemoryResourceNotification
+		return h
+	})
+)
+
+// memPressureNow is Machine.MemPressure. How much Windows can still commit
+// is a ceiling of its own (Machine.CommitAvailMB).
+func memPressureNow() string {
+	var low int32
+	h := lowMemory()
+	if h == 0 {
+		return ""
+	}
+	if ok, _, _ := queryMemoryNotification.Call(h, uintptr(unsafe.Pointer(&low))); ok == 0 || low == 0 {
+		return ""
+	}
+	return "critical"
+}
 
 // memBounds is a job's memory as a Job Object is given it.
 type memBounds struct {
@@ -19,6 +46,19 @@ type memBounds struct {
 
 func memBoundsOf(req ExecRequest) memBounds {
 	return memBounds{limitMB: max(req.MemMB, req.MemLimitMB), growth: growthOf(req)}
+}
+
+// attemptsHeldMB is what the job of each runtime directory uses, measured as
+// its own runner does.
+func attemptsHeldMB(attempts map[string]ExecRequest) (map[string]int, bool) {
+	held := map[string]int{}
+	for dir, req := range attempts {
+		if job, ok := openJobObject(jobObjectName(req.JobID, req.Attempt)); ok {
+			held[dir] = jobCommitMB(job)
+			_ = windows.CloseHandle(job)
+		}
+	}
+	return held, true
 }
 
 // jobCommitMB is what the processes of job have committed now, in MB: what

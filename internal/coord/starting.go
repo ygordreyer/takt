@@ -310,11 +310,18 @@ func (c *Coordinator) fitsSomewhere(j model.Job, now time.Time) bool {
 	}) {
 		return false // it runs where the job around it holds the seat
 	}
-	n := sched.EffectiveNeeds(j, nil)
+	history, _ := c.store.LoadHistoryStats()
+	running, _ := c.store.ListJobsByStates(model.StateRunning)
+	// As it would wait in the queue: what it was given here says nothing
+	// about the size it can start with elsewhere.
+	backToQueue(&j)
+	probe := []model.Job{j}
 	c.mu.Lock()
-	probe := []model.Job{j} // only where a box of its secrets is
-	c.sealedForLocked(probe)
+	c.sealedForLocked(probe) // only where a box of its secrets is
+	promise(c.memoryPolicy(), probe, history)
 	c.mu.Unlock()
+	used := sched.UsageOf(machines, running, history, now)
+	n, _ := sched.ClampNeeds(machines, used, probe[0], sched.EffectiveNeeds(probe[0], history), now)
 	for _, m := range machines {
 		if sched.MachineFitsStatic(m, probe[0], n, now) {
 			return true

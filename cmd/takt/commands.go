@@ -489,7 +489,7 @@ var commands = []*command{
 		flags:    func(fs *flag.FlagSet) { defineFleetSetFlags(fs) },
 		options: []optionGroup{
 			{"Jobs", []string{"rerun-default POLICY", "start-limit TIME", "seats LIST"}},
-			{"Memory", []string{"memory-policy POLICY", "unknown-mem SIZE", "light-mem SIZE", "heavy-mem SIZE", "native-limit SIZE", "light-families LIST", "heavy-families LIST"}},
+			{"Memory", []string{"memory-policy POLICY", "unknown-mem SIZE", "light-mem SIZE", "heavy-mem SIZE", "native-limit SIZE", "safety-mem SIZE", "light-families LIST", "heavy-families LIST"}},
 		},
 	},
 	{

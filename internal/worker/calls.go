@@ -122,7 +122,8 @@ func Calls(name string) map[string]link.Command {
 			if len(args) != 1 {
 				return nil, errArgs
 			}
-			return nil, Stop(args[0])
+			err := Stop(args[0])
+			return stopResult(args[0]), err
 		},
 		// revoke <job> <attempt>: take back an attempt's launch permission,
 		// or say it was used.

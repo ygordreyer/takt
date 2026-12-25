@@ -191,6 +191,9 @@ func processesLeft(dir, jobID string, attempt int) string {
 	if len(pids) > 0 {
 		return fmt.Sprintf("%d of its processes (pid %d)", len(pids), pids[0])
 	}
+	if n := leftNow(dir); n > 0 {
+		return fmt.Sprintf("%d of its processes", n)
+	}
 	return ""
 }
 

@@ -24,6 +24,7 @@ import (
 //     cgroup.kill.
 //   - Elsewhere (macOS, where jobs run in VMs): the runner's process group
 //     and the current descendants of the runner.
+//   - Everywhere: what else is proven to be the job's (leftovers_unix.go).
 
 // Stop terminates every attempt of a job and everything it started.
 func Stop(jobID string) error {
@@ -38,6 +39,9 @@ func StopAttempt(jobID string, attempt int) error {
 }
 
 func stopJob(clean string, attempt int) error {
+	for _, dir := range jobRuntimeDirs(clean, attempt) {
+		defer stopLeft(dir)() // what left the runner's tree (leftovers_unix.go)
+	}
 	if hasSystemdUser() {
 		for _, unit := range jobUnits(clean, attempt) {
 			_ = exec.Command("systemctl", "--user", "stop", unit).Run()

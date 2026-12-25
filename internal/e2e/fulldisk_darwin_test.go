@@ -32,9 +32,14 @@ func TestAJobLeavesAFullDisk(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		kill(f.machines["m1"].cmd)
-		if err := exec.Command("hdiutil", "detach", "-quiet", "-force", at).Run(); err != nil {
-			t.Errorf("detach %s: %v", at, err)
+		var err error
+		for range 20 { // busy until everything of the worker is gone
+			if err = exec.Command("hdiutil", "detach", "-quiet", "-force", at).Run(); err == nil {
+				return
+			}
+			time.Sleep(500 * time.Millisecond)
 		}
+		t.Errorf("detach %s: %v", at, err)
 	})
 	f.addMachine("m1")
 	f.must(f.takt("machine", "set", "m2", "--jobs", "off"))

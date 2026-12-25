@@ -128,6 +128,10 @@ func updated(from, to string, in installed, coordVersion string) string {
 // version the installer replaced (install.sh passes it), "" if it didn't
 // say.
 func (w *wizard) update(in installed, from string) {
+	if selfupdate.Off() {
+		w.say("takt: %v: nothing changed", selfupdate.ErrOff)
+		return
+	}
 	if in.system {
 		w.updateSystem(in)
 		return
@@ -197,6 +201,9 @@ func (w *wizard) updateSystem(in installed) {
 // replaces the whole-machine install's, which keeps its config and role,
 // and its services restart.
 func systemUpdate(out io.Writer) {
+	if selfupdate.Off() {
+		fatal(selfupdate.ErrOff)
+	}
 	sys, ok := paths.SystemInstall()
 	if !ok {
 		fatal(fmt.Errorf("Takt isn't installed for the whole machine here: the installer sets it up"))

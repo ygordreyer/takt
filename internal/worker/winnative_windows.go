@@ -52,7 +52,9 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 		}
 		req.WorkDir = dir
 		req.Command = cmdExeLine(winCommandLine(req.Command))
-		cmd := exec.Command(req.sandboxHelper)
+		argv := append(append([]string(nil), req.wrapper...), req.sandboxHelper)
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Env = withoutWrapper(os.Environ())
 		cmd.Dir = filepath.Dir(req.sandboxHelper)
 		cmd.Stdin = bytes.NewReader(req.sandboxInput(root))
 		res := runCappedProcess(ctx, jobObjectName(req.JobID, req.Attempt), cmd, memBoundsOf(req), req.Interactive, out)
@@ -63,7 +65,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 	if req.PrepareCmd != "" {
 		// Prepare runs first, as cmd.exe runs it; the job runs only if it passes.
 		fmt.Fprintf(out, "takt: preparing: %s\n", req.PrepareCmd)
-		pres := runCapped(ctx, jobObjectName(req.JobID, req.Attempt)+"-prepare", winCommandLine(req.PrepareCmd), dir, req.Env, memBoundsOf(req), req.Interactive, out)
+		pres := runCapped(ctx, req.wrapper, jobObjectName(req.JobID, req.Attempt)+"-prepare", winCommandLine(req.PrepareCmd), dir, req.Env, memBoundsOf(req), req.Interactive, out)
 		if pres.ExitCode != 0 || pres.InfraError != "" {
 			if pres.InfraError == "" && pres.FailReason == "" {
 				fmt.Fprintln(out, prepareFailedLine(pres.ExitCode))
@@ -74,7 +76,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 		prepSec = time.Since(runStart).Seconds()
 	}
 	cmdStart := time.Now()
-	res := runCapped(ctx, jobObjectName(req.JobID, req.Attempt), winCommandLine(req.Command), dir, req.Env, memBoundsOf(req), req.Interactive, out)
+	res := runCapped(ctx, req.wrapper, jobObjectName(req.JobID, req.Attempt), winCommandLine(req.Command), dir, req.Env, memBoundsOf(req), req.Interactive, out)
 	res.CheckoutSec, res.PrepareSec, res.RunSec = checkoutSec, prepSec, time.Since(cmdStart).Seconds()
 	return res
 }
@@ -91,11 +93,19 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 // aborts with STATUS_STACK_BUFFER_OVERRUN); so the job is stopped the
 // moment it reaches the cap, as on Linux, and the coordinator runs it
 // again with more.
-func runCapped(ctx context.Context, name, cmdline, dir string, env []string, mem memBounds, interactive bool, out io.Writer) ExecResult {
-	cmd := exec.Command("cmd.exe")
-	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: cmdExeLine(cmdline)}
+func runCapped(ctx context.Context, wrapper []string, name, cmdline, dir string, env []string, mem memBounds, interactive bool, out io.Writer) ExecResult {
+	prog, line := "cmd.exe", cmdExeLine(cmdline)
+	if len(wrapper) > 0 {
+		wrapped, err := wrapCmdLine(wrapper, line)
+		if err != nil {
+			return ExecResult{ExitCode: 1, InfraError: JobWrapperEnv + ": " + err.Error()}
+		}
+		prog, line = wrapper[0], wrapped
+	}
+	cmd := exec.Command(prog)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line}
 	cmd.Dir = dir
-	cmd.Env = jobEnv(os.Environ(), env)
+	cmd.Env = jobEnv(withoutWrapper(os.Environ()), env)
 	return runCappedProcess(ctx, name, cmd, mem, interactive, out)
 }
 

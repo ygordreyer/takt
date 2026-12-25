@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"takt.now/takt/internal/paths"
@@ -29,6 +30,8 @@ func AttemptKey(jobID string, attempt int) string {
 	return fmt.Sprintf("%s-r%d", sanitizeUnit(jobID), attempt)
 }
 
+var startMu sync.Mutex
+
 // StartDetached persists the non-secret ExecRequest into JobRuntimeDir and
 // spawns a detached `takt worker run-detached <dir>` process that survives
 // SSH disconnects and coordinator restarts.
@@ -37,6 +40,9 @@ func StartDetached(req ExecRequest) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("mkdir job dir: %w", err)
 	}
+	startMu.Lock() // no two starts are given one port
+	defer startMu.Unlock()
+	notes := assignPorts(&req)
 	sealed := req.SealedSecrets
 	diskReq := req
 	diskReq.SealedSecrets = "" // Never persist sealed secrets to disk.
@@ -52,6 +58,7 @@ func StartDetached(req ExecRequest) error {
 	if err != nil {
 		return err
 	}
+	_, _ = f.WriteString(portNotes(notes))
 	_ = f.Close()
 	exe, err := workerExecutable()
 	if req.CanaryVersion != "" {

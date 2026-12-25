@@ -945,9 +945,10 @@ type Job struct {
 	WindowsEnv   []string   `json:"windows_env,omitempty"`   // takt.yml windows.env, as sorted NAME=value
 	Container    *Container `json:"container,omitempty"`     // Set when the job runs in a Docker container
 	Artifacts    []string   `json:"artifacts,omitempty"`
-	Detached     bool       `json:"detached,omitempty"` // True for `takt run --detach`; false for a waiting `takt run`
-	Canary       string     `json:"canary,omitempty"`   // run with this staged takt build (deploy canary)
-	NoCache      bool       `json:"no_cache,omitempty"` // run afresh: attach to no identical job, and run a failed Windows setup again
+	Detached     bool       `json:"detached,omitempty"`      // True for `takt run --detach`; false for a waiting `takt run`
+	Canary       string     `json:"canary,omitempty"`        // run with this staged takt build (deploy canary)
+	NoCache      bool       `json:"no_cache,omitempty"`      // run afresh: attach to no identical job, and run a failed Windows setup again
+	ForwardPorts []int      `json:"forward_ports,omitempty"` // ports its submitter wants to reach (takt run --forward)
 	SubmitterPID int        `json:"submitter_pid,omitempty"`
 	WaitReason   string     `json:"wait_reason,omitempty"` // Populated live in Status() for queued jobs
 	WaitRoom     string     `json:"wait_room,omitempty"`   // with WaitReason: what the machines it could use lack, when only room holds it (no job-specific needs)

@@ -11,6 +11,24 @@ import (
 var processMemory = windows.NewLazySystemDLL("kernel32.dll").NewProc("K32GetProcessMemoryInfo")
 
 func PrivateWorkingSet(job windows.Handle, count uint32) (uint64, error) {
+	pids, err := ProcessIDs(job, count)
+	if err != nil {
+		return 0, err
+	}
+	var bytes uint64
+	for _, pid := range pids {
+		workingSet, err := ProcessWorkingSet(pid)
+		if err != nil {
+			return 0, err
+		}
+		bytes += uint64(workingSet)
+	}
+	return bytes, nil
+}
+
+// ProcessIDs lists the processes of a Job Object, those of the jobs nested
+// in it included; count is how many to expect.
+func ProcessIDs(job windows.Handle, count uint32) ([]uint32, error) {
 	headerWords := int(8 / unsafe.Sizeof(uintptr(0)))
 	// The first two DWORDs hold assigned and listed process counts.
 	for {
@@ -22,20 +40,16 @@ func PrivateWorkingSet(job windows.Handle, count uint32) (uint64, error) {
 			continue
 		}
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		if header[1] > count {
-			return 0, windows.ERROR_MORE_DATA
+			return nil, windows.ERROR_MORE_DATA
 		}
-		var bytes uint64
+		pids := make([]uint32, 0, header[1])
 		for _, pid := range data[headerWords : headerWords+int(header[1])] {
-			workingSet, err := ProcessWorkingSet(uint32(pid))
-			if err != nil {
-				return 0, err
-			}
-			bytes += uint64(workingSet)
+			pids = append(pids, uint32(pid))
 		}
-		return bytes, nil
+		return pids, nil
 	}
 }
 

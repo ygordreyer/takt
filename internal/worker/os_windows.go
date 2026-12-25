@@ -119,8 +119,13 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) ExecResult {
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutSec)*time.Second)
 		defer cancel()
 	}
+	var err error
+	if req.wrapper, err = jobWrapper(); err != nil {
+		fmt.Fprintln(out, "takt worker:", err)
+		return ExecResult{ExitCode: 1, InfraError: err.Error()}
+	}
 	// Takt sends no prepare command for --here.
-	res := runCapped(ctx, jobObjectName(req.JobID, req.Attempt), winCommandLine(req.Command), req.WorkDir, req.Env, memBoundsOf(req), req.Interactive, out)
+	res := runCapped(ctx, req.wrapper, jobObjectName(req.JobID, req.Attempt), winCommandLine(req.Command), req.WorkDir, req.Env, memBoundsOf(req), req.Interactive, out)
 	if ctx.Err() == context.DeadlineExceeded {
 		res.ExitCode, res.InfraError = 124, "timeout"
 	}

@@ -20,6 +20,8 @@ func RunCLI(args []string) int {
 		return runJoin(args[1:])
 	case "serve": // the worker service
 		return runServe()
+	case "standalone": // a worker in the foreground, from one folder
+		return runStandalone(args[1:])
 	case "supervise": // what Windows' Scheduled Task runs: keeps serve running
 		return runSupervise(args[1:])
 	case "service": // what a Windows system install's services run: the same, under the SCM
@@ -42,6 +44,8 @@ func RunCLI(args []string) int {
 		return runVMContainer()
 	case "here-shell": // a --here job, as its person, under sudo (here_unix.go)
 		return runHereShell(args[1:])
+	case "job-shell": // a wrapped Windows job's cmd.exe (wrapper_windows.go)
+		return runJobShell(args[1:])
 	case "tidy-disk": // inside a Mac's Linux VM or a Windows machine's WSL distro
 		return runTidyDiskCLI(args[1:])
 	case "windows-image":

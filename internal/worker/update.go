@@ -118,6 +118,15 @@ func selfUpdate(ctx context.Context, cfg link.WorkerConfig, exe string, startup 
 	v, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
 	resp.Body.Close()
 	want := strings.TrimSpace(string(v))
+	if selfupdate.Off() {
+		if resp.StatusCode != http.StatusOK || want == "" || want == model.BuildVersion {
+			noteUpdate(want, "", "")
+			return false
+		}
+		detail, fix := selfupdate.OffNote(model.BuildVersion, want)
+		noteUpdate(want, detail, fix)
+		return false
+	}
 	if want == "" || want == model.BuildVersion || selfupdate.IsDevelopment(model.BuildVersion) {
 		noteUpdate(want, "", "")
 		return false

@@ -70,6 +70,12 @@ func readiness(m model.Machine) []model.ReadyItem {
 	if item, ok := gitReadiness(); ok {
 		items = append(items, item)
 	}
+	if item, ok := wrapperReadiness(); ok {
+		items = append(items, item)
+	}
+	if os.Getenv(JobWrapperEnv) != "" {
+		return items // no container or VM job runs here, so what those need isn't missing
+	}
 	switch runtime.GOOS {
 	case "darwin":
 		return append(items, macReadiness(m)...)

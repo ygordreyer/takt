@@ -35,6 +35,9 @@ var releaseClient = &http.Client{Timeout: 3 * time.Minute}
 // this coordinator's release, and returns its path.
 func fetchReleaseBuild(ctx context.Context, file string) (string, error) {
 	version := model.BuildVersion
+	if selfupdate.Off() {
+		return "", selfupdate.ErrOff
+	}
 	if !selfupdate.IsRelease(version) {
 		return "", fmt.Errorf("this coordinator is a development build (%s), with no release to fetch it from", version)
 	}

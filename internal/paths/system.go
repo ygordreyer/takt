@@ -150,7 +150,8 @@ func SystemInstall() (System, bool) {
 	sysOnce.Do(func() {
 		// A job VM's one-job worker (and what it runs) keeps its own files,
 		// whatever a job installs on its VM.
-		if os.Getenv("TAKT_EPHEMERAL_WORKER") != "" {
+		// A standalone worker keeps its own too.
+		if os.Getenv("TAKT_EPHEMERAL_WORKER") != "" || Standalone() != "" {
 			return
 		}
 		sysVal, sysOK = readSystem(SystemMarker())

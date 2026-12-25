@@ -15,7 +15,7 @@ type runOptions struct {
 	isolation, priority, mem, features, name, cwd, group, canary, fromHook, machine *string
 	cores, gpuMem, timeout                                                          *int
 	here, noCache, detach, asJSON, quiet                                            *bool
-	artifacts, env, with                                                            stringListFlag
+	artifacts, env, with, forward                                                   stringListFlag
 }
 
 func defineRunFlags(fs *flag.FlagSet) *runOptions {
@@ -32,6 +32,7 @@ func defineRunFlags(fs *flag.FlagSet) *runOptions {
 	o.machine = fs.String("machine", "", "Run on this machine only, to test it. Jobs otherwise say what they need, never a machine")
 	o.cwd = fs.String("cwd", "", "Run from this directory instead of the current one")
 	fs.Var(&o.with, "with", "Build against another local git repository, uncommitted changes included, placed beside the job's checkout as it sits here. Repeatable")
+	fs.Var(&o.forward, "forward", "Reach a port the job opens on 127.0.0.1 of this machine, while it runs: PORT, or LOCAL:PORT for another port here. Repeatable. Only this machine reaches it, and only for a native job")
 	fs.Var(&o.env, "env", "Pass NAME, or NAME=VALUE, to the job. Repeatable. Secrets go in takt.yml")
 	fs.Var(&o.artifacts, "artifact", "Copy a file, folder or glob back after the job, passed or failed. Repeatable. A failed job also brings back up to 10 screenshots its log names under tmp/screenshots/ or tmp/capybara/")
 	o.group = fs.String("group", "", "Share a group ID with related jobs: when one fails, Takt cancels the others")
@@ -260,7 +261,7 @@ var commands = []*command{
 		options: []optionGroup{
 			{"What the job needs", []string{"name NAME", "mem SIZE", "cores N", "gpu-mem MB", "feature LIST", "isolation MODE", "priority CLASS", "timeout SECONDS"}},
 			{"Where it runs", []string{"here", "cwd DIR", "with DIR"}},
-			{"What it takes and brings back", []string{"env NAME[=VALUE]", "artifact PATH"}},
+			{"What it takes and brings back", []string{"env NAME[=VALUE]", "artifact PATH", "forward PORT"}},
 			{"Alongside other jobs", []string{"group ID", "no-cache"}},
 			{"Waiting", []string{"detach", "json", "q"}},
 		},
@@ -292,6 +293,18 @@ var commands = []*command{
 		flags:    func(fs *flag.FlagSet) { defineLogsFlags(fs) },
 		options:  []optionGroup{{"How much", []string{"follow", "until REGEX"}}},
 		internal: []string{"f"},
+	},
+	{
+		name: "forward", group: "Jobs",
+		summary: "Reach a running job's ports from this machine",
+		about:   "Reach the ports a job listens on at 127.0.0.1 of this machine.",
+		details: "It waits until the job listens, prints where each port is here, and runs until the job ends or you stop it. Give ports to pick them, or none for those takt run --forward named, else every port the job listens on. When a port is taken here, it uses the next free one and says so. LOCAL:PORT picks the port here." +
+			"\n\nThe connection goes through the coordinator over the links that are there already, so the job's machine opens no port. An open connection waits out a network drop or a coordinator restart of up to 10 minutes; a restart of the worker's Takt ends it. Only the machine that submitted the job reaches its ports, and any program on that machine can. It works for native jobs, not for jobs in containers or VMs.",
+		examples: []string{
+			"takt forward 20261203-142210-8c1f3a2e",
+			"takt forward 20261203-142210-8c1f3a2e 3000 15432:5432",
+		},
+		usage: []string{"takt forward ID [PORT | LOCAL:PORT]..."},
 	},
 	{
 		name: "cancel", group: "Jobs",
@@ -754,7 +767,7 @@ var commands = []*command{
 	{
 		name: "worker", passthrough: true, summary: "This machine's worker: its service and tools",
 		about: "This machine's worker. Its service and Takt's tools run these commands.",
-		usage: []string{"takt worker join|serve|..."},
+		usage: []string{"takt worker join|serve|...", "takt worker standalone --dir FOLDER [--url URL --pin PIN --token-file FILE]"},
 	},
 	{
 		name: "system", passthrough: true, summary: "Install Takt for the whole machine (installers run it)",

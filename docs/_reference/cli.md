@@ -24,6 +24,7 @@ Jobs:
   run           Run a command as a job and wait for it
   wait          Wait for a job and print how it ended
   logs          Print or follow a job's log
+  forward       Reach a running job's ports from this machine
   cancel        Cancel a job
   artifacts     Copy a finished job's files back
   status        Your jobs, the machines and the queue
@@ -138,6 +139,10 @@ What it takes and brings back:
                       or failed. Repeatable. A failed job also brings back
                       up to 10 screenshots its log names under
                       tmp/screenshots/ or tmp/capybara/
+  --forward PORT      Reach a port the job opens on 127.0.0.1 of this
+                      machine, while it runs: PORT, or LOCAL:PORT for
+                      another port here. Repeatable. Only this machine
+                      reaches it, and only for a native job
 
 Alongside other jobs:
   --group ID          Share a group ID with related jobs: when one fails,
@@ -201,6 +206,27 @@ How much:
                       job's code when it ends. -f for short
   --until REGEX       Wait until a line matches this regular expression,
                       print it, and exit 0. Exits 1 if the job ends first
+
+Global options:
+  -h, --help          Print this help
+  -v, --verbose       Say more, the coordinator's own error details included
+```
+
+### takt forward
+
+Reach the ports a job listens on at 127.0.0.1 of this machine.
+
+It waits until the job listens, prints where each port is here, and runs until the job ends or you stop it. Give ports to pick them, or none for those takt run --forward named, else every port the job listens on. When a port is taken here, it uses the next free one and says so. LOCAL:PORT picks the port here.
+
+The connection goes through the coordinator over the links that are there already, so the job's machine opens no port. An open connection waits out a network drop or a coordinator restart of up to 10 minutes; a restart of the worker's Takt ends it. Only the machine that submitted the job reaches its ports, and any program on that machine can. It works for native jobs, not for jobs in containers or VMs.
+
+```text
+Examples:
+  takt forward 20261203-142210-8c1f3a2e
+  takt forward 20261203-142210-8c1f3a2e 3000 15432:5432
+
+Usage:
+  takt forward ID [PORT | LOCAL:PORT]...
 
 Global options:
   -h, --help          Print this help

@@ -17,6 +17,7 @@ import (
 
 	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/paths"
+	"takt.now/takt/internal/selfupdate"
 )
 
 // A canary job runs with a staged takt build before it goes live: the
@@ -68,6 +69,9 @@ func FetchCanary(version string) error {
 	dst := CanaryBinary(version)
 	if _, err := os.Stat(dst); err == nil {
 		return nil
+	}
+	if selfupdate.Off() {
+		return fmt.Errorf("canary build %s: %w", version, selfupdate.ErrOff)
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err

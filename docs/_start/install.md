@@ -227,9 +227,29 @@ How a worker moves to the coordinator's build depends on how Takt got onto it:
 | Nix | Nothing: `nix flake update takt`, then rebuild the machine's configuration. |
 | Nothing else (a Mac without Homebrew, Windows) | Replacing itself with the coordinator's build. A release's build comes from its GitHub release and is checked against the release's signed checksums first. A machine on a release never moves to a pre-release on its own. |
 
+To keep a machine on the build you put there, set `TAKT_NO_SELF_UPDATE=1` in the environment of its services. Takt then downloads no build, asks no package manager and never replaces its own program, on a coordinator, a worker or a client. When the versions differ, the machine's card, `takt status`, `takt doctor` and the worker's log say which two versions and what to install; the CLI says it on stderr. You update every machine yourself. A coordinator with it set also serves only the builds it has: put the other platforms' builds in its `bin` folder.
+
 Takt never writes over a file a package manager owns. When a worker can't update (the repository doesn't have that version yet, the coordinator runs a pre-release and this machine doesn't read the beta repository, or nothing on the machine may run the package manager), it stays on its build, tries again within the hour, and `takt status`, `takt doctor` and the worker's log say why, with the command that updates it when there is one.
 
 `takt doctor` also warns when an older `takt` comes before the package's `/usr/bin/takt` on your `PATH`.
+
+## A worker without an install
+
+`takt worker standalone` runs a worker in the foreground from one folder. It needs no administrator, installs no service, sets up no VM and no systemd slice, and touches no agent's settings.
+
+```sh
+takt worker standalone --dir ~/takt-worker --url URL --pin PIN --token-file FILE --name NAME
+```
+
+Take the URL, pin and token from the line `takt join-command` prints; `--token-file` keeps the token out of the process list, and the file goes once it is read. Later starts need only `--dir`. The folder holds the worker's credential, key, state, cache, job checkouts and, on Windows without a console, its log, `worker.log`. The program can live anywhere.
+
+- It never updates itself: `TAKT_NO_SELF_UPDATE` is always on for it. Replace the program and start it again.
+- It runs jobs natively, and on Linux in Docker where the account can use it. On Linux, native jobs still need `TAKT_LINUX_NATIVE=1`. Any VM setting from the coordinator changes nothing.
+- Stopping it (Ctrl-C) leaves its running jobs alone. Start it again within two minutes and it takes them up; after that the coordinator gives them to another machine.
+- Only one worker runs from a folder at a time. When the machine is removed from the fleet, it forgets its credential and exits; delete the folder to remove the rest.
+- `TAKT_STANDALONE_DIR=FOLDER takt run ...` submits jobs as that machine.
+
+On Windows, start `takt-worker.exe worker standalone ...`, with `takt.exe` beside it, from anything that has no console: neither it nor a job opens a window. `takt.exe worker standalone` in a terminal uses that terminal.
 
 ## Uninstall
 

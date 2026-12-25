@@ -24,7 +24,8 @@ Everything else it sends goes between your own machines, or fetches something a 
 | Wake-on-LAN | When work needs a sleeping machine, or you wake one | UDP port 9, broadcast on the sleeping machine's network | Auto-sleep off |
 | `takt join <host>` | When you run it | Your own `ssh`, with your config and keys. When the host refuses SSH, one TCP connection each to its ports 445 and 135, opened and closed, to tell whether it's a Windows PC | |
 | `takt join --tunnel` | While the machine is in the fleet | `ssh -R` from the coordinator to the host, with a key that may only listen on the host's `127.0.0.1:7743` | `takt remove <machine>` |
-| Worker updates | Each minute, the worker asks the coordinator's version | The coordinator, over the pinned connection. A worker never installs a build its coordinator didn't serve. | |
+| Worker updates | Each minute, the worker asks the coordinator's version | The coordinator, over the pinned connection. A worker never installs a build its coordinator didn't serve. | `TAKT_NO_SELF_UPDATE=1` |
+| Forwarded ports | While `takt run --forward` or `takt forward` runs | `127.0.0.1` of the machine that submitted the job, then the CLI's and the worker's connections to the coordinator | Leave out `--forward` |
 | Project images | When a machine needs an image another one built, or builds a new version and reads the last one's step cache | The coordinator's registry, over the pinned connection | |
 
 Workers open no ports. A worker's only listeners are local to its own machine.
@@ -56,7 +57,7 @@ still travel encrypted to the selected worker.
 | Connection | When | Where | Turn off or change |
 | :--- | :--- | :--- | :--- |
 | The installer | When you run it | Takt's release archive and checksums from `github.com/crmne/takt/releases` | `TAKT_RELEASE_URL`, or `TAKT_FROM_DIR` for local files |
-| A build for another platform | When a worker on a platform the coordinator has no build for asks for one | The coordinator downloads that platform's archive from GitHub releases once, and checks its checksum | `TAKT_RELEASE_URL` |
+| A build for another platform | When a worker on a platform the coordinator has no build for asks for one | The coordinator downloads that platform's archive from GitHub releases once, and checks its checksum | `TAKT_NO_SELF_UPDATE=1`, or `TAKT_RELEASE_URL` |
 | Apple's Command Line Tools, on a Mac | When a Mac joins or is set up without them | Apple's software update servers | Install them yourself first |
 | Tart, on a Mac | When the worker starts and Tart isn't installed | `github.com/cirruslabs/tart` releases | Install Tart yourself first |
 | macOS VM images | On a Mac with macOS VMs on | `ghcr.io/cirruslabs`: one macOS image with Xcode (about 71 GB) | `takt machine set <machine> --macos off` |

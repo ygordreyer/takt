@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"testing"
 
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/selfupdate"
 )
 
 // A coordinator installed from a release fetches the build a machine of
@@ -131,5 +133,24 @@ func TestCoordinatorDropsBuildsOfAnotherVersion(t *testing.T) {
 	_ = os.Remove(filepath.Join(dir, "VERSION"))
 	if got := dropStaleBuilds(); len(got) != 2 {
 		t.Fatalf("unstamped: dropped %v", got)
+	}
+}
+
+// With updates off, the coordinator serves only the builds it has.
+func TestCoordinatorWithUpdatesOffFetchesNoBuild(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(selfupdate.OffEnv, "1")
+	old := model.BuildVersion
+	model.BuildVersion = "1.2.3"
+	t.Cleanup(func() { model.BuildVersion = old })
+	gets := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { gets++ }))
+	defer srv.Close()
+	t.Setenv("TAKT_RELEASE_URL", srv.URL)
+	if _, err := fetchReleaseBuild(context.Background(), "takt-windows-amd64.exe"); !errors.Is(err, selfupdate.ErrOff) || gets != 0 {
+		t.Fatalf("fetched %d files: %v", gets, err)
+	}
+	if line := new(Client).noteVersion("1.2.4"); !strings.Contains(line, "1.2.4") || !strings.Contains(line, "by hand") {
+		t.Fatalf("the client's mismatch: %q", line)
 	}
 }

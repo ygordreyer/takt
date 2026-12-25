@@ -64,6 +64,18 @@ the target for a native or sandbox job is Linux.
 Explicit modes require a Git snapshot and cannot be combined with `--here`.
 Takt does not install missing host tools or enable a VM to satisfy a request.
 
+## Start every job through a program of your own
+
+Set `TAKT_JOB_WRAPPER` in the worker's environment to put a program in front of every process Takt starts for a job, the project's prepare step included. It is a command line without a shell (`/opt/limits/run --class batch`, with quotes around a path that holds spaces) or a JSON array of strings.
+
+- Takt runs `<wrapper> <the job's command line>`. The wrapper runs that command, in its own place (`exec "$@"`) or as its child, and ends with its exit code. That code is the job's.
+- A stop goes to the job's whole process group, the wrapper included. On Windows it ends the job's Job Object, which holds the wrapper too.
+- On Windows the command line the wrapper gets is `takt worker job-shell <base64>`, which runs the job's `cmd.exe` line exactly as written. The wrapper must be a program, not a batch file.
+- When the wrapper is missing or can't be read, no job runs there, and the machine's card says why. Takt never falls back to running a job without it.
+- Container and VM jobs don't start as the worker's own processes, so a machine with a wrapper offers neither and refuses one that still arrives.
+
+Takt's own work for a job, such as checking its snapshot out with Git, doesn't go through the wrapper. Neither do containers a job starts itself.
+
 ## The takt account
 
 By default on Linux and Windows (and on a Mac with `--whole-machine`), Takt runs for the whole machine, as an unprivileged account of its own, `takt`: it runs the services and the jobs, and owns Takt's state, caches and programs. Jobs don't run as you, so a job can't read your home. The person who installed Takt is in the group `takt`, which lets them reach the coordinator's socket, deploy builds and restart Takt's services; `sudo takt system add-user <name>` adds someone else.

@@ -71,6 +71,12 @@ func (s *starving) stopped() []int {
 	return pids
 }
 
+// forget starts the list anew: a number comes back after enough processes.
+func (s *starving) forget() {
+	_ = os.Remove(filepath.Join(s.dir, "stopped"))
+	s.woke = map[int]bool{}
+}
+
 func (s *starving) wake() {
 	for _, pid := range s.stopped() {
 		s.woke[pid] = true
@@ -150,7 +156,12 @@ func TestALateWakeUpRacesTheTakeBack(t *testing.T) {
 			policy := []string{model.RerunAlways, model.RerunBeforeStart}[i%2]
 			ids[name] = f.submit(f.hit(name), "--rerun", policy, "--name", name, "--mem", "64M")
 		}
-		f.until("all are stuck", 60*time.Second, func() bool { return len(s.stopped()) == batch })
+		for start := time.Now(); len(s.stopped()) != batch; time.Sleep(100 * time.Millisecond) {
+			if time.Since(start) > 60*time.Second {
+				out, _, _ := f.takt("status")
+				t.Fatalf("round %d: %d of %d are stuck\n%s", r, len(s.stopped()), batch, out)
+			}
+		}
 		var wg sync.WaitGroup
 		for _, pid := range s.stopped() {
 			s.woke[pid] = true
@@ -173,6 +184,7 @@ func TestALateWakeUpRacesTheTakeBack(t *testing.T) {
 		}
 		wg.Wait()
 		time.Sleep(500 * time.Millisecond)
+		s.forget()
 		for name := range ids {
 			if n := f.count(name); n != 1 {
 				t.Errorf("seed %d: %s ran %d times", seed, name, n)

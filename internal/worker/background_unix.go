@@ -58,7 +58,7 @@ func startBackground(b background, argv ...string) (pid int, err error) {
 		// The unit starts from the user manager's environment, not ours:
 		// carry Takt's own settings over (a second coordinator's, say).
 		env := append(paths.Overrides(), b.env...)
-		for _, k := range []string{"HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "TAKT_LINUX_NATIVE", "TAKT_MXC"} {
+		for _, k := range []string{"HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "TAKT_LINUX_NATIVE", "TAKT_MXC", JobWrapperEnv} {
 			if v, ok := os.LookupEnv(k); ok {
 				env = append(env, k+"="+v)
 			}

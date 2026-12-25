@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -20,6 +21,7 @@ import (
 
 // ExecRequest is passed to `takt worker exec` as JSON on stdin or in-process.
 type ExecRequest struct {
+	wrapper                    []string // the program and first arguments its processes start through (jobWrapper)
 	sandboxHelper, sandboxRoot string
 	sandboxObjects             []string
 	NativeMac                  bool     `json:"native_mac,omitempty"`
@@ -294,6 +296,16 @@ func runExec(ctx context.Context, req ExecRequest, wrappedOut io.Writer) ExecRes
 	// whatever kind: native, in a VM, a container in WSL, or --here. A
 	// closed lid still wins (keepSystemAwake). Elsewhere it does nothing.
 	defer holdAwakeWhile()()
+	wrapper, err := jobWrapper()
+	if err == nil && wrapper != nil {
+		if why := wrapperRefusal(req); why != "" {
+			err = errors.New(why)
+		}
+	}
+	if err != nil {
+		return ExecResult{ExitCode: 1, InfraError: err.Error()}
+	}
+	req.wrapper = wrapper
 	needs := model.Needs{Features: req.Features}
 	if needs.Sandbox() {
 		if req.Container != nil || req.SnapshotRef == "" || req.RepoID == "" || !(runtime.GOOS == "linux" && needs.LinuxHost() || runtime.GOOS == "darwin" && req.NativeMac || runtime.GOOS == "windows" && needs.NativeWindows()) {

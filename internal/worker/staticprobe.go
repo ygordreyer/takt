@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"os"
 	"runtime"
 	"slices"
 	"sync"
@@ -64,6 +65,9 @@ func computeStaticProbe() staticProbe {
 	}
 	if docker != nil {
 		features = append(features, "docker")
+	}
+	if os.Getenv(JobWrapperEnv) != "" {
+		features, docker = wrappedFeatures(features), nil
 	}
 	features = appendHostFeatures(features)
 	return staticProbe{Features: features, Docker: docker}

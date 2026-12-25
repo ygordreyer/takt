@@ -239,10 +239,11 @@ func userBusPath(getenv func(string) string, uid int) string {
 }
 
 func (req ExecRequest) processArgs() []string {
+	wrapper := append([]string(nil), req.wrapper...)
 	if req.sandboxHelper != "" {
-		return []string{req.sandboxHelper}
+		return append(wrapper, req.sandboxHelper)
 	}
-	return shellArgv(req.Command, req.runAs, req.WorkDir, req.session)
+	return append(wrapper, shellArgv(req.Command, req.runAs, req.WorkDir, req.session)...)
 }
 
 // scopeArgs are systemd-run's arguments to run req's command in a scope of
@@ -347,6 +348,12 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		return ExecResult{ExitCode: 1, InfraError: "MXC checkout must belong to this worker"}
 	}
 	req.runAs = runAs
+	if req.wrapper, err = jobWrapper(); err != nil {
+		if out != nil {
+			fmt.Fprintln(out, "takt worker:", err)
+		}
+		return ExecResult{ExitCode: 1, InfraError: err.Error()}
+	}
 	jobEnv := req.Env
 	if runAs != "" {
 		// The person's session (their display, bus, compositor) reaches the
@@ -380,7 +387,7 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		}
 		cmd.Dir = req.WorkDir
 	}
-	env := os.Environ()
+	env := withoutWrapper(os.Environ())
 	// The runner's environment is the service manager's, which may lack the
 	// user's own tool directories; a job here finds what the user's shell does.
 	if home, err := os.UserHomeDir(); err == nil {

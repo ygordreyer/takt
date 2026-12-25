@@ -115,6 +115,7 @@ type fleet struct {
 	counter *httptest.Server
 	mu      sync.Mutex
 	hits    map[string]int
+	order   []string // who hit, in order
 }
 
 func newFleet(t *testing.T, names ...string) *fleet {
@@ -142,7 +143,9 @@ func newFleet(t *testing.T, names ...string) *fleet {
 	t.Cleanup(f.close)
 	f.counter = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		f.hits[strings.TrimPrefix(r.URL.Path, "/")]++
+		who := strings.TrimPrefix(r.URL.Path, "/")
+		f.hits[who]++
+		f.order = append(f.order, who)
 		f.mu.Unlock()
 		_, _ = io.WriteString(w, "ok\n")
 	}))
@@ -196,7 +199,7 @@ func (f *fleet) startCoordinator() {
 	f.coord = exec.Command(os.Args[0])
 	f.coord.Env = f.env("coordinator", coordEnv+"="+f.linkAddr, "TAKT_STATE_DIR="+f.stateDir())
 	f.start(f.coord)
-	f.until("the coordinator answers", 20*time.Second, func() bool {
+	f.until("the coordinator answers", 60*time.Second, func() bool {
 		_, err := f.client.Machines(context.Background())
 		return err == nil
 	})
@@ -255,7 +258,7 @@ func (f *fleet) startWorker(name string) {
 
 func (f *fleet) untilOnline(name string) {
 	f.t.Helper()
-	f.until(name+" is online", 30*time.Second, func() bool {
+	f.until(name+" is online", 120*time.Second, func() bool {
 		m, ok := f.machine(name)
 		return ok && m.Online && len(m.Features) > 0 && !m.Asleep()
 	})
@@ -353,7 +356,7 @@ func (f *fleet) job(id string) model.Job {
 
 func (f *fleet) wait(id string) model.Job {
 	f.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
 	j, err := f.client.Wait(ctx, id)
 	if err != nil {

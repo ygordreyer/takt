@@ -169,6 +169,8 @@ func main() {
 		}
 	case "logs":
 		runLogs(stateDir, args)
+	case "forward":
+		runForward(stateDir, args)
 	case "cancel":
 		runCancel(stateDir, args)
 	case "skill":
@@ -825,6 +827,7 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 			}
 		}
 	}
+	forwards := parseForwards(sub, o.forward)
 	named, err := namedJob(*cwd, args, cmdParts)
 	if err != nil {
 		fatal(err)
@@ -875,6 +878,7 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 		NoCache:      *noCache,
 		TimeoutSec:   *timeoutSec,
 		Artifacts:    artifacts,
+		ForwardPorts: jobsPorts(forwards),
 		WithDirs:     withDirs, // relative ones are from WorkDir
 		Detached:     !block,
 		SubmitterPID: os.Getpid(),
@@ -942,6 +946,9 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 			os.Exit(res.ExitCode)
 		}
 	}
+	if len(forwards) > 0 {
+		jobReq.NoCache = true // a run of its own, whose ports are its own
+	}
 	if !jobReq.Here {
 		if err := client.Ship(context.Background(), &jobReq); err != nil {
 			if block && runHereWithoutCoordinator(err, jobReq, thisMachineNames()) {
@@ -950,6 +957,9 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 			}
 			fatal(err)
 		}
+	}
+	if len(forwards) > 0 && jobReq.Container != nil {
+		fatal(errors.New("this job runs in its project's container, and --forward reaches only native jobs: add --isolation native"))
 	}
 	// A --here job Takt's worker here can't run (a Windows service account
 	// in the person's folder) is refused now, not lost on the worker.
@@ -1000,9 +1010,11 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	}
 	stopSaying := sayWhyItWaits(stateDir, j.ID, noOneWatches())
 	stopCtrlC := cancelOnCtrlC(stateDir, j.ID)
+	stopForward := forwardWhile(stateDir, j.ID, forwards)
 	done, err := coord.NewClient(stateDir).Wait(context.Background(), j.ID)
 	stopCtrlC()
 	stopSaying()
+	stopForward()
 	if err != nil {
 		fatal(err)
 	}

@@ -1205,6 +1205,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		CanaryVersion: j.Canary,
 		Owner:         c.id,
 		Interactive:   m.InteractiveMode(),
+		ForwardPorts:  j.ForwardPorts,
 	}
 	if j.RepoID != "" {
 		req.RemoteGitURL = filepath.Join(c.stateDir, "repos", j.RepoID+".git")
@@ -2404,6 +2405,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		defer f.Close()
 		_, _ = io.Copy(w, f)
 	}))
+	c.addForwardRoutes(mux, withVersion)
 	mux.HandleFunc("POST /jobs/{id}/cancel", withVersion(func(w http.ResponseWriter, r *http.Request) {
 		reason := "cancelled by user"
 		if r.URL.Query().Get("why") == "interrupted" {

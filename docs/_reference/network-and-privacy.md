@@ -25,6 +25,7 @@ Everything else it sends goes between your own machines, or fetches something a 
 | `takt join <host>` | When you run it | Your own `ssh`, with your config and keys. When the host refuses SSH, one TCP connection each to its ports 445 and 135, opened and closed, to tell whether it's a Windows PC | |
 | `takt join --tunnel` | While the machine is in the fleet | `ssh -R` from the coordinator to the host, with a key that may only listen on the host's `127.0.0.1:7743` | `takt remove <machine>` |
 | Worker updates | Each minute, the worker asks the coordinator's version | The coordinator, over the pinned connection. A worker never installs a build its coordinator didn't serve. | `TAKT_NO_SELF_UPDATE=1` |
+| Forwarded ports | While `takt run --forward` or `takt forward` runs | `127.0.0.1` of the machine that submitted the job, then the CLI's and the worker's connections to the coordinator | Leave out `--forward` |
 | Project images | When a machine needs an image another one built, or builds a new version and reads the last one's step cache | The coordinator's registry, over the pinned connection | |
 
 Workers open no ports. A worker's only listeners are local to its own machine.

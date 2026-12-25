@@ -37,6 +37,24 @@ takt run --name "video: render" --feature nvenc --gpu-mem 8000 -- script/render
 
 Leave out `--mem` and `--cores` for a job you run often: Takt sizes it from its past runs. `--priority P0` to `P3` sets its class; `P1` is the default.
 
+## Reach a port it opens
+
+`--forward` brings a port the job listens on to `127.0.0.1` of your machine while the job runs:
+
+```sh
+takt run --forward 3000 --isolation native -- npm run dev
+takt forward 20261203-142210-8c1f3a2e 5432
+```
+
+Takt prints the address once the job listens. The second form is for a job that already runs.
+
+- **Two jobs can both want port 3000.** Declare it with `--forward` and have the job listen on `$PORT` (the first port you declare) or `$TAKT_PORT_3000`. Takt gives the job another port when 3000 is taken on its machine. On yours it takes the next free one, and says which.
+- **Connections survive a drop.** An open database connection waits while your network, the worker's or the coordinator is away, for up to 10 minutes, and loses nothing. A restart of the worker's Takt breaks it.
+- **Only the machine that submitted the job reaches it.** Any program or account on that machine can connect to `127.0.0.1`, as with a server you run there.
+- **Native jobs only.** Ports of jobs in containers and VMs aren't forwarded.
+
+The worker opens no port to the network: the connection goes over the links it already has.
+
 ## Name it
 
 Put the jobs a project runs again and again in a [`takt.yml`](/takt-yml/), then run them by name:

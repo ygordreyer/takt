@@ -75,6 +75,7 @@ Over MCP, `run` takes `job` instead of `command`: `{"job": "test", "work_dir": "
 | `isolation` | `auto` (default), `isolated` (project image or OS guest), `native` (trusted host) or `sandbox` (MXC). Explicit modes require a shipped Git checkout. See [execution choices](/safety/#execution-choices). |
 | `rerun` | Whether Takt may start the job again after a lost machine, a memory limit and the like: `always`, `before-start` (only while nothing of it has run) or `never`. Default: the fleet's, `always` unless changed. See [jobs that must not run twice](/scheduling/#jobs-that-must-not-run-twice). |
 | `labels` | What the job is, one or a list, such as `work` or `personal`. Only machines that accept every label get anything of it. `--label` on the command line adds to them. See [labels](/scheduling/#labels). |
+| `seats` | Seats the job holds while anything of it runs, one or a list of `name` or `name=count`, such as `unity=1`. `--seat` replaces them. See [seats](/scheduling/#seats). |
 | `here` | `true` runs it on the submitting machine, in the checkout as it is. Only for jobs that need that machine's running services or attached devices. |
 | `env` | Plain environment variables. Not for secrets. |
 | `secrets` | This job's own secrets, on top of the top-level ones. |

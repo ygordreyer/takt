@@ -58,6 +58,9 @@ func dedupeKey(j model.Job) string {
 	if len(j.Labels) > 0 { // its run goes where these are accepted
 		key += "\x00labels\x00" + strings.Join(j.Labels, ",")
 	}
+	if len(j.Seats) > 0 {
+		key += "\x00seats\x00" + model.SeatWords(j.Seats)
+	}
 	if j.RunsOnce() { // never shares the run of a job that may repeat it
 		key += "\x00rerun\x00" + j.Rerun
 	}

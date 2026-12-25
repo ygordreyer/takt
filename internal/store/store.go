@@ -94,6 +94,15 @@ CREATE TABLE IF NOT EXISTS fleet_settings (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS seat_grants (
+	job TEXT NOT NULL,
+	attempt INTEGER NOT NULL,
+	machine TEXT NOT NULL,
+	seats TEXT NOT NULL,
+	granted_at INTEGER NOT NULL,
+	acked INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (job, attempt)
+);
 CREATE TABLE IF NOT EXISTS machine_order (
 	name TEXT PRIMARY KEY,
 	pos INTEGER NOT NULL
@@ -180,6 +189,7 @@ func (s *Store) RenameMachine(from, to string) error {
 	for _, stmt := range []string{
 		`UPDATE jobs SET machine = ?2, data = json_set(data, '$.machine', ?2) WHERE machine = ?1`,
 		`UPDATE job_history SET machine = ?2 WHERE machine = ?1`,
+		`UPDATE seat_grants SET machine = ?2 WHERE machine = ?1`,
 		// Merge image rows both names hold. "AND true" keeps SQLite from
 		// reading ON CONFLICT as a join's ON.
 		`INSERT INTO images(repo, tag, machine, pushed, used_at) SELECT repo, tag, ?2, pushed, used_at FROM images WHERE machine = ?1 AND true

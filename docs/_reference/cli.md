@@ -125,6 +125,10 @@ What the job needs:
   --label NAME        What it is, such as work or personal (repeatable).
                       Only machines that accept every label get anything of
                       it: its files, its history, its log
+  --seat NAME=N       Hold this seat while anything of the job runs, as name
+                      or name=count (repeatable). Seats are things the fleet
+                      has a counted number of, such as a licence (takt fleet
+                      set --seats); the job waits until enough are free
 
 Where it runs:
   --here              Run on this machine, in your checkout as it is. Only
@@ -593,9 +597,11 @@ Show the settings that hold for the whole fleet.
 Usage:
   takt fleet [--json]
   takt fleet set OPTION VALUE...
+  takt fleet free-seat JOB
 
 Commands:
-  takt fleet set  Change the settings of the whole fleet
+  takt fleet set        Change the settings of the whole fleet
+  takt fleet free-seat  Give back the seat of a job whose machine can't
 
 Output:
   --json              Print JSON instead, which is stable to parse
@@ -614,6 +620,7 @@ Only a trusted machine can change them. An empty value goes back to Takt's own.
 ```text
 Examples:
   takt fleet set --rerun-default before-start
+  takt fleet set --seats unity=1,test-phone=2
 
 Usage:
   takt fleet set OPTION VALUE...
@@ -623,6 +630,24 @@ Settings:
                       The rerun policy of jobs that set none: always,
                       before-start or never. An empty value goes back to
                       always. Jobs already submitted keep theirs
+  --seats LIST        Every seat the fleet has, as name=count separated by
+                      commas. This replaces the list; an empty value has
+                      none
+
+Global options:
+  -h, --help          Print this help
+  -v, --verbose       Say more, the coordinator's own error details included
+```
+
+### takt fleet free-seat
+
+Give back the seats of a job that is over, without proof that nothing of it still runs.
+
+Takt frees a seat by itself once the job's machine proves that none of its processes is left. A machine that is gone for good never will. Make sure nothing of the job runs there before you use this: two copies of what the seat stands for may run at once.
+
+```text
+Usage:
+  takt fleet free-seat JOB
 
 Global options:
   -h, --help          Print this help

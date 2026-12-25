@@ -159,11 +159,16 @@ func submitJob(ctx context.Context, client *coord.Client, in SubmitInput, reques
 			return model.Job{}, notes, err
 		}
 	}
+	seats, err := model.ParseSeats(in.Seats...)
+	if err != nil {
+		return model.Job{}, notes, err
+	}
 	project := coord.ProjectOf(in.WorkDir)
 	job := model.Job{
 		Isolation:   in.Isolation,
 		Rerun:       in.Rerun,
 		Labels:      in.Labels,
+		Seats:       seats,
 		Command:     in.Command,
 		WorkDir:     in.WorkDir,
 		Env:         in.Env,

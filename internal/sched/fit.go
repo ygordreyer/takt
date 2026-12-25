@@ -262,12 +262,29 @@ func minGrant(cores int) int {
 	return max((cores+1)/2, 1)
 }
 
+// refuseSeats says why j's seats can't be held on m: its worker must be
+// able to prove that nothing of the job is left (worker/gone.go).
+func refuseSeats(m model.Machine, j model.Job) string {
+	switch {
+	case len(j.Seats) == 0:
+		return ""
+	case !m.ProvesGone:
+		return "can't hold a seat: its Takt is too old to say when a job is all gone"
+	case InWindowsVM(m, j), m.OS == "windows" && j.Container != nil:
+		return "can't hold a seat for a job in a VM on this machine"
+	}
+	return ""
+}
+
 // refuseStatic judges cores by the elastic grant: a machine with half of
 // what the job asks can still run it.
 func refuseStatic(m model.Machine, j model.Job, n model.Needs, now time.Time) Refusal {
 	// First, and whatever else is wrong: nothing about such a job is this
 	// machine's business.
 	if why := m.RefusesLabels(j.Labels); why != "" {
+		return Refusal{State: why}
+	}
+	if why := refuseSeats(m, j); why != "" {
 		return Refusal{State: why}
 	}
 	// Its secrets open only with the keys they were sealed to: a machine

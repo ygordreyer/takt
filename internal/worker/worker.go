@@ -56,7 +56,10 @@ type ExecRequest struct {
 	RemoteGitURL  string   `json:"remote_git_url,omitempty"`
 	// Filled in memory after decryption. Never forward a plain --env value.
 	openedSecrets map[string]string
-	gate          *launchGate // the attempt's launch permission (launch.go)
+	// HoldsSeat: it holds a seat, which is free again once nothing of it
+	// is left (gone.go).
+	HoldsSeat bool        `json:"holds_seat,omitempty"`
+	gate      *launchGate // the attempt's launch permission (launch.go)
 	// With are the repositories the job builds against (takt run --with),
 	// checked out beside its own, which then sits at RepoPath under the
 	// job's root (gitship.Layout).
@@ -152,6 +155,7 @@ func Probe(name string, freshPower bool) model.Machine {
 		LastProbeAt: time.Now(),
 		Version:     model.BuildVersion,
 	}
+	m.ProvesGone = true // it answers gone
 	if accept, err := acceptLabels(); err == nil {
 		m.AcceptLabels, m.ChecksLabels = accept, true
 	}

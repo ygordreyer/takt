@@ -33,7 +33,7 @@ func insideJob() string {
 // own, as outside a job.
 func runsInOuterJob(j model.Job, block bool) bool {
 	return block && j.Isolation == "" && !j.Here && j.PinMachine == "" && len(j.Needs.Features) == 0 && j.Needs.GPUMemMB == 0 &&
-		len(j.WithDirs) == 0 && len(j.Artifacts) == 0 && len(j.Labels) == 0
+		len(j.WithDirs) == 0 && len(j.Artifacts) == 0 && len(j.Labels) == 0 && len(j.Seats) == 0
 }
 
 // runInJob runs command in dir as part of job id, the job this takt runs

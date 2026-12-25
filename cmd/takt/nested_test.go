@@ -54,6 +54,8 @@ func TestOnlyPlainRequestsRunInTheOuterJob(t *testing.T) {
 		"artifact": {Command: "make dist", Artifacts: []string{"dist/*"}},
 		"here":     {Command: "bin/dev", Here: true},
 		"machine":  {Command: "true", PinMachine: "box"},
+		"label":    {Command: "true", Labels: []string{"work"}},
+		"seat":     {Command: "true", Seats: map[string]int{"unity": 1}},
 	} {
 		if runsInOuterJob(j, true) {
 			t.Errorf("%s runs in the outer job", name)

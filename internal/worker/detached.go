@@ -102,6 +102,14 @@ func RunDetached(dir string) int {
 		return 1
 	}
 	req.gate = &launchGate{dir: dir}
+	if req.HoldsSeat { // the coordinator asks later whether all of it is gone
+		if err := startTree(dir); err != nil {
+			writeResultFile(dir, ExecResult{ExitCode: 1, InfraError: "record the job's processes: " + err.Error()})
+			return 1
+		}
+		req.Env = append(req.Env, attemptEnv(req.JobID, req.Attempt))
+		defer watchTree(dir)()
+	}
 	res := RunExec(context.Background(), req, logFile)
 	_ = logFile.Sync()
 	_ = logFile.Close()

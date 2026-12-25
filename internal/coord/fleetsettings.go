@@ -15,20 +15,25 @@ import (
 
 // FleetSettings are the settings as set; an empty one was never set.
 type FleetSettings struct {
-	RerunDefault string `json:"rerun_default,omitempty"`
+	RerunDefault string         `json:"rerun_default,omitempty"`
+	Seats        map[string]int `json:"seats,omitempty"`
 }
 
 // FleetSettingsChange is what to change; a nil field stays, an empty one
 // goes back to Takt's own.
 type FleetSettingsChange struct {
 	RerunDefault *string `json:"rerun_default,omitempty"`
+	Seats        *string `json:"seats,omitempty"` // all of them, as unity=1,phone=2
 }
 
 // FleetSettings reads the fleet's settings.
 func (c *Coordinator) FleetSettings() (FleetSettings, error) {
 	var s FleetSettings
 	var err error
-	s.RerunDefault, err = c.store.FleetSetting(rerunDefaultKey)
+	if s.RerunDefault, err = c.store.FleetSetting(rerunDefaultKey); err != nil {
+		return s, err
+	}
+	s.Seats, err = c.seatTotals()
 	return s, err
 }
 
@@ -43,6 +48,13 @@ func (c *Coordinator) SetFleetSettings(ch FleetSettingsChange, from string) (Fle
 		}
 		set[rerunDefaultKey] = v
 	}
+	if ch.Seats != nil {
+		seats, err := model.ParseSeats(*ch.Seats)
+		if err != nil {
+			return FleetSettings{}, err
+		}
+		set[seatsKey] = model.SeatWords(seats)
+	}
 	for key, v := range set {
 		if err := c.store.SetFleetSetting(key, v); err != nil {
 			return FleetSettings{}, err
@@ -54,6 +66,7 @@ func (c *Coordinator) SetFleetSettings(ch FleetSettingsChange, from string) (Fle
 }
 
 func (c *Coordinator) addFleetRoutes(mux *http.ServeMux, wrap, admin func(http.HandlerFunc) http.HandlerFunc) {
+	c.addSeatRoutes(mux, wrap, admin)
 	mux.HandleFunc("GET /fleet/settings", wrap(func(w http.ResponseWriter, _ *http.Request) {
 		s, err := c.FleetSettings()
 		writeJSON(w, s, err)

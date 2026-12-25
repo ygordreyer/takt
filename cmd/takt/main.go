@@ -815,6 +815,10 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	if err != nil {
 		fatal(usageErr(sub, "--"+err.Error()))
 	}
+	seats, err := model.ParseSeats(o.seats...)
+	if err != nil {
+		fatal(usageErr(sub, "--"+err.Error()))
+	}
 	memMB := 0
 	if *mem != "" {
 		var ok bool
@@ -873,6 +877,7 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 		Isolation:    *o.isolation,
 		Rerun:        rerun,
 		Labels:       labels,
+		Seats:        seats,
 		Command:      commandStr,
 		WorkDir:      *cwd,
 		Env:          resolvedEnv,
@@ -936,6 +941,9 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	// runInPlace runs the job here under a scope with the same memory cap,
 	// and says so, when no coordinator answered: the work still gets done.
 	runInPlace := func(err error) {
+		if len(jobReq.Seats) > 0 {
+			fatal(fmt.Errorf("%w; and it can't run here meanwhile: only the coordinator knows whether a seat is free", err))
+		}
 		if why := worker.LabelsRefused(jobReq.Labels); why != "" {
 			fatal(fmt.Errorf("%w; and it can't run here meanwhile: this machine %s", err, why))
 		}

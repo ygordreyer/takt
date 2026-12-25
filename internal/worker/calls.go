@@ -79,6 +79,18 @@ func Calls(name string) map[string]link.Command {
 			}
 			return Revoke(args[0], attempt)
 		},
+		// gone <job> <attempt>: whether nothing of an attempt that is over
+		// is left; what is left is stopped.
+		"gone": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+			if len(args) != 2 {
+				return nil, errArgs
+			}
+			attempt, err := strconv.Atoi(args[1])
+			if err != nil {
+				return nil, errArgs
+			}
+			return AttemptGone(args[0], attempt)
+		},
 		// reap: stop job processes the coordinator no longer runs.
 		"reap": func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
 			var req ReapRequest

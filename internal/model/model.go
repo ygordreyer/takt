@@ -185,16 +185,19 @@ type Machine struct {
 	// (labels.go); empty takes every job. AcceptLabelsSet says someone
 	// decided, even for every job; ChecksLabels that its worker refuses
 	// the others itself.
-	AcceptLabels    []string       `json:"accept_labels,omitempty"`
-	AcceptLabelsSet bool           `json:"accept_labels_set,omitempty"`
-	ChecksLabels    bool           `json:"checks_labels,omitempty"`
-	Laptop          bool           `json:"laptop,omitempty"`   // it has a battery: Interactive mode is on unless someone turned it off
-	Headless        bool           `json:"headless,omitempty"` // nobody sits at it (a cloud VM, a server with no display and nobody logged in at it): no desktop advice
-	VMDisks         []VMDisk       `json:"vm_disks,omitempty"` // the disks of the VMs Takt runs jobs in here, as last read
-	Storage         *WorkerStorage `json:"storage,omitempty"`
-	WorkDisk        *VMDisk        `json:"work_disk,omitempty"`      // the disk jobs write to here (its cache dir's or Docker's, whichever has less free), as last probed
-	WindowsVMs      *bool          `json:"windows_vms,omitempty"`    // it runs Windows jobs in VMs (nil: never set, off)
-	VMsByDefault    bool           `json:"vms_by_default,omitempty"` // legacy Windows setup with automatic guests
+	AcceptLabels    []string `json:"accept_labels,omitempty"`
+	AcceptLabelsSet bool     `json:"accept_labels_set,omitempty"`
+	ChecksLabels    bool     `json:"checks_labels,omitempty"`
+	// ProvesGone: its worker can prove that nothing of a job is left, which
+	// a seat needs (seats.go).
+	ProvesGone   bool           `json:"proves_gone,omitempty"`
+	Laptop       bool           `json:"laptop,omitempty"`   // it has a battery: Interactive mode is on unless someone turned it off
+	Headless     bool           `json:"headless,omitempty"` // nobody sits at it (a cloud VM, a server with no display and nobody logged in at it): no desktop advice
+	VMDisks      []VMDisk       `json:"vm_disks,omitempty"` // the disks of the VMs Takt runs jobs in here, as last read
+	Storage      *WorkerStorage `json:"storage,omitempty"`
+	WorkDisk     *VMDisk        `json:"work_disk,omitempty"`      // the disk jobs write to here (its cache dir's or Docker's, whichever has less free), as last probed
+	WindowsVMs   *bool          `json:"windows_vms,omitempty"`    // it runs Windows jobs in VMs (nil: never set, off)
+	VMsByDefault bool           `json:"vms_by_default,omitempty"` // legacy Windows setup with automatic guests
 	// WindowsVMHost is what a Windows machine lacks to run Windows VMs
 	// itself (QEMU on the Windows Hypervisor Platform): nil from a worker
 	// too old to say, or a machine that isn't Windows.
@@ -941,23 +944,24 @@ type Job struct {
 	// RepoPath is where the job's own checkout sits under its job's root,
 	// slash-separated, when it has With repositories beside it ("app");
 	// "" when the checkout is the root itself.
-	RepoPath     string     `json:"repo_path,omitempty"`
-	PrepareCmd   string     `json:"prepare_cmd,omitempty"`   // takt.yml prepare: runs before the job in its container or VM
-	WindowsSetup string     `json:"windows_setup,omitempty"` // takt.yml windows.setup: what the project's Windows image gets
-	WindowsEnv   []string   `json:"windows_env,omitempty"`   // takt.yml windows.env, as sorted NAME=value
-	Container    *Container `json:"container,omitempty"`     // Set when the job runs in a Docker container
-	Artifacts    []string   `json:"artifacts,omitempty"`
-	Detached     bool       `json:"detached,omitempty"` // True for `takt run --detach`; false for a waiting `takt run`
-	Canary       string     `json:"canary,omitempty"`   // run with this staged takt build (deploy canary)
-	NoCache      bool       `json:"no_cache,omitempty"` // run afresh: attach to no identical job, and run a failed Windows setup again
-	Labels       []string   `json:"labels,omitempty"`   // what it is (labels.go): only machines that accept them all get it
-	Rerun        string     `json:"rerun,omitempty"`    // always, before-start or never (rerun.go); "" is always
-	Launch       *Launch    `json:"launch,omitempty"`   // its launch permission, for a policy other than always
-	SubmitterPID int        `json:"submitter_pid,omitempty"`
-	WaitReason   string     `json:"wait_reason,omitempty"` // Populated live in Status() for queued jobs
-	WaitRoom     string     `json:"wait_room,omitempty"`   // with WaitReason: what the machines it could use lack, when only room holds it (no job-specific needs)
-	WaitShort    string     `json:"wait_short,omitempty"`  // with WaitReason: it in a few words for the dashboard ("workstation full · server full", "needs cuda")
-	WaitsOn      []string   `json:"waits_on,omitempty"`    // with WaitReason: the machines it waits for that Takt gave up waking, so the dashboard asks a person to turn them on
+	RepoPath     string         `json:"repo_path,omitempty"`
+	PrepareCmd   string         `json:"prepare_cmd,omitempty"`   // takt.yml prepare: runs before the job in its container or VM
+	WindowsSetup string         `json:"windows_setup,omitempty"` // takt.yml windows.setup: what the project's Windows image gets
+	WindowsEnv   []string       `json:"windows_env,omitempty"`   // takt.yml windows.env, as sorted NAME=value
+	Container    *Container     `json:"container,omitempty"`     // Set when the job runs in a Docker container
+	Artifacts    []string       `json:"artifacts,omitempty"`
+	Detached     bool           `json:"detached,omitempty"` // True for `takt run --detach`; false for a waiting `takt run`
+	Canary       string         `json:"canary,omitempty"`   // run with this staged takt build (deploy canary)
+	NoCache      bool           `json:"no_cache,omitempty"` // run afresh: attach to no identical job, and run a failed Windows setup again
+	Labels       []string       `json:"labels,omitempty"`   // what it is (labels.go): only machines that accept them all get it
+	Seats        map[string]int `json:"seats,omitempty"`    // the seats it holds while anything of it runs (seats.go)
+	Rerun        string         `json:"rerun,omitempty"`    // always, before-start or never (rerun.go); "" is always
+	Launch       *Launch        `json:"launch,omitempty"`   // its launch permission, for a policy other than always
+	SubmitterPID int            `json:"submitter_pid,omitempty"`
+	WaitReason   string         `json:"wait_reason,omitempty"` // Populated live in Status() for queued jobs
+	WaitRoom     string         `json:"wait_room,omitempty"`   // with WaitReason: what the machines it could use lack, when only room holds it (no job-specific needs)
+	WaitShort    string         `json:"wait_short,omitempty"`  // with WaitReason: it in a few words for the dashboard ("workstation full · server full", "needs cuda")
+	WaitsOn      []string       `json:"waits_on,omitempty"`    // with WaitReason: the machines it waits for that Takt gave up waking, so the dashboard asks a person to turn them on
 	// With WaitReason: nothing ends the wait by itself; a person has to
 	// change a setting, set a machine up or bring one back.
 	WaitNeedsPerson bool              `json:"wait_needs_person,omitempty"`

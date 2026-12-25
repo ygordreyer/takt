@@ -140,6 +140,14 @@ Jobs that grow after they start can still leave a Linux machine short of memory.
 
 Agent sessions are protected apart from jobs. On Linux they get a guaranteed floor (`MemoryLow` on `takt-agents.slice`), and systemd-oomd stops jobs first. When a session reaches its own memory cap and the kernel kills one of its processes, such as a build or a `takt wait` it started, the session keeps running (`OOMPolicy=continue` on its scope, from systemd 253). On macOS a watcher samples each agent's process tree. On Windows a Job Object enforces the memory limit. See [agent session limits](/safety/#agent-sessions).
 
+### Seats
+
+Some things the fleet has only so many of, whatever the machine: a licence that two machines may not use at once, a test account, a phone on a desk. `takt fleet set --seats unity=1,test-phone=2` says how many there are, and `takt run --seat unity=1` (`seats` in `takt.yml` and over MCP) that a job takes one. The job waits in the queue until enough are free.
+
+A seat is free again only once nothing of the job is left: no process, no container. Takt asks the job's machine after every end, a cancel, a lost link and a restart included. The worker stops what the job left behind and answers when it is gone, or when the machine has restarted since. A machine that doesn't answer proves nothing, so its seat stays taken until it is back. `takt fleet` lists who holds seats and what a job that is over still waits for. For a machine that is gone for good, `takt fleet free-seat JOB` gives the seat back on your word.
+
+A job with a seat never runs without the coordinator, and doesn't run in a Windows VM yet. On a Mac, where a job has no cgroup, the worker finds a job's processes by their parents, their process group and a variable in their environment (`TAKT_ATTEMPT`). A process that sheds all three within a second isn't found.
+
 ## Placement and scoring
 
 Among feasible machines, Takt picks one by these keys, in order:

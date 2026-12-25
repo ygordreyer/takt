@@ -23,6 +23,7 @@ type Job struct {
 	Isolation  string
 	Rerun      string // always, before-start or never
 	Labels     []string
+	Seats      map[string]int
 	Name       string
 	Run        string
 	RunsOn     []string // needs, never machines: darwin, xcode, cuda, vaapi, arm64...
@@ -397,6 +398,14 @@ func (p *ymlParser) job(name string, n *yaml.Node) (Job, error) {
 					err = p.errf(v, key, "%v", perr)
 				}
 			}
+		case "seats":
+			var list []string
+			if list, err = p.list(v, key); err == nil {
+				var perr error
+				if j.Seats, perr = model.ParseSeats(list...); perr != nil {
+					err = p.errf(v, key, "%v", perr)
+				}
+			}
 		case "runs-on":
 			j.RunsOn, err = p.list(v, key)
 			for _, l := range j.RunsOn {
@@ -536,6 +545,9 @@ func (nj Job) Apply(j *model.Job) {
 		j.Rerun = nj.Rerun
 	}
 	j.Labels = append(slices.Clone(j.Labels), nj.Labels...)
+	if len(j.Seats) == 0 {
+		j.Seats = nj.Seats
+	}
 	j.NamedJob = nj.Name
 	if j.Command == "" {
 		j.Command = nj.Run

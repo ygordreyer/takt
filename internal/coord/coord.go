@@ -85,13 +85,15 @@ func SocketPath(stateDir string) string {
 
 type Coordinator struct {
 	capabilityLog     io.Writer
-	membershipMu      sync.Mutex // serialize worker replacement with removal
-	upgrading         sync.Map   // worker name -> deadline for a package install across a restart
-	labelSends        sync.Map   // machine name -> *sync.Mutex: one accept list send at a time
-	capabilitiesSends sync.Map   // machine name -> *sync.Mutex: one settings send at a time
-	interactiveSends  sync.Map   // machine name -> *sync.Mutex: one Interactive update at a time
-	shipTurns         sync.Map   // repo ID and machine name -> chan struct{}: one bundle to a machine at a time
-	win               *winLeases // the Windows image's build lease (windows.go)
+	membershipMu      sync.Mutex                                       // serialize worker replacement with removal
+	upgrading         sync.Map                                         // worker name -> deadline for a package install across a restart
+	seatAsk           map[string]seatQuestion                          // attempt key -> when its machine is asked again (seats.go)
+	goneFn            func(model.SeatGrant) (worker.GoneResult, error) // test hook for the gone call
+	labelSends        sync.Map                                         // machine name -> *sync.Mutex: one accept list send at a time
+	capabilitiesSends sync.Map                                         // machine name -> *sync.Mutex: one settings send at a time
+	interactiveSends  sync.Map                                         // machine name -> *sync.Mutex: one Interactive update at a time
+	shipTurns         sync.Map                                         // repo ID and machine name -> chan struct{}: one bundle to a machine at a time
+	win               *winLeases                                       // the Windows image's build lease (windows.go)
 	winOnce           sync.Once
 	stateDir          string
 	// alwaysKeepArtifacts: artifacts always wait for their client, as on a
@@ -171,6 +173,7 @@ func New(cfg Config) (*Coordinator, error) {
 		id:              CoordinatorID(cfg.StateDir),
 		logsDir:         logsDir,
 		store:           st,
+		seatAsk:         map[string]seatQuestion{},
 		cancels:         map[string]context.CancelFunc{},
 		runDone:         map[string]chan struct{}{},
 		requeueing:      map[string]string{},
@@ -501,6 +504,18 @@ func (c *Coordinator) StartLoops() {
 			}
 		}
 	}()
+	go func() {
+		t := time.NewTicker(seatSettleEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-c.stopCh:
+				return
+			case <-t.C:
+				c.settleSeats()
+			}
+		}
+	}()
 	if c.reapInterval > 0 {
 		go func() {
 			t := time.NewTicker(c.reapInterval)
@@ -738,6 +753,9 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	if machines, err = refuseByLabels(machines, j); err != nil {
 		return j, err
 	}
+	if err := c.checkSeats(j); err != nil {
+		return j, err
+	}
 	if err := placeByNeeds(&j, c.selfName()); err != nil {
 		return j, err
 	}
@@ -931,7 +949,7 @@ func (c *Coordinator) scheduleTick() {
 		}
 		placeable = append(placeable, j)
 	}
-	realQueued = placeable
+	realQueued, seatless := c.waitForSeatsLocked(placeable)
 
 	now := time.Now()
 	actions := sched.Plan(sched.Snapshot{
@@ -956,6 +974,9 @@ func (c *Coordinator) scheduleTick() {
 	wakeTargets := map[string]string{}
 	c.held = map[string]string{}
 	for id, why := range c.requeueing {
+		c.held[id] = why
+	}
+	for id, why := range seatless {
 		c.held[id] = why
 	}
 	for _, act := range actions {
@@ -991,7 +1012,10 @@ func (c *Coordinator) scheduleTick() {
 				fmt.Fprintf(os.Stderr, "takt: job %s %s\n", j.ID, act.Reason)
 			}
 			j.StartedAt = now
-			_ = c.store.SaveJob(j)
+			if why := c.startLocked(j); why != "" {
+				c.held[j.ID] = why
+				continue
+			}
 			toLaunch = append(toLaunch, struct {
 				job model.Job
 				m   model.Machine
@@ -1217,6 +1241,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		Container:     j.Container,
 		CanaryVersion: j.Canary,
 		Owner:         c.id,
+		HoldsSeat:     len(j.Seats) > 0,
 		Interactive:   m.InteractiveMode(),
 	}
 	if j.RepoID != "" {
@@ -1292,6 +1317,9 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		return
 	}
 	c.launchTaken(&j)
+	if len(j.Seats) > 0 {
+		_ = c.store.SeatAcked(j.ID, j.Attempt())
+	}
 	_ = logFile.Close()
 	c.attachAndFinish(j, m, 0, capMem)
 }

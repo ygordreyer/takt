@@ -203,7 +203,7 @@ func macSandboxEnabled() bool {
 }
 
 func hasSystemdUser() bool {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" || paths.Standalone() != "" { // a standalone worker leaves systemd alone
 		return false
 	}
 	if _, err := exec.LookPath("systemd-run"); err != nil {

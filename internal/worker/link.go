@@ -17,7 +17,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,6 +56,9 @@ func LocalNetworkNote() string {
 }
 
 func linkConfigPath() string {
+	if d := paths.Standalone(); d != "" {
+		return filepath.Join(d, "worker.json")
+	}
 	if sys, ok := paths.SystemInstall(); ok {
 		// A system install's worker config is beside its key: the account's,
 		// readable by Takt's group (a person's CLI reaches the coordinator with it).
@@ -147,15 +149,7 @@ func runJoin(args []string) int {
 		fmt.Fprintln(os.Stderr, "takt worker join: --url, --token and --pin are required; use the line from takt join-command")
 		return 2
 	}
-	cfg := link.WorkerConfig{URL: *url, Token: *token, Pin: *pin, Name: *name}
-	for _, u := range strings.Split(*urls, ",") {
-		if u = strings.TrimSpace(u); u != "" && !slices.Contains(cfg.URLs, u) {
-			cfg.URLs = append(cfg.URLs, u)
-		}
-	}
-	if len(cfg.URLs) > 0 && !slices.Contains(cfg.URLs, cfg.URL) {
-		cfg.URLs = append([]string{cfg.URL}, cfg.URLs...)
-	}
+	cfg := link.WorkerConfig{URL: *url, URLs: workerURLs(*url, *urls), Token: *token, Pin: *pin, Name: *name}
 	if err := Join(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "takt worker join:", err)
 		return 1
@@ -413,6 +407,7 @@ func runServe() int {
 		return 1
 	}
 	exe, _ := os.Executable()
+	standalone := paths.Standalone() != ""
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	var goodbyeSent atomic.Bool
@@ -437,13 +432,13 @@ func runServe() int {
 		return 0 // the service starts the new build
 	}
 	serveOS(exe, ctx.Done())
-	if home, err := os.UserHomeDir(); err == nil {
+	if home, err := os.UserHomeDir(); err == nil && !standalone {
 		install.RefreshSkills(home) // an update brings its own skill
 		if err := desktop.Ensure(home); err != nil {
 			fmt.Fprintln(os.Stderr, "takt: Herdr desktop:", err)
 		}
 	}
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" && !standalone {
 		// A machine that joined before joining wrote the slices, or whose
 		// slices changed in this build, gets them now.
 		if res, err := protect.EnsureSlices(); err != nil {
@@ -457,7 +452,9 @@ func runServe() int {
 	}
 	// The weights Interactive mode set live are gone after a reboot: apply the
 	// last one again now, before the coordinator sends its own.
-	reapplyStoredInteractive()
+	if !standalone {
+		reapplyStoredInteractive()
+	}
 	go func() {
 		// A deploy publishes the new build only after its canary passes;
 		// check each minute so the fleet runs it soon after.
@@ -491,11 +488,13 @@ func runServe() int {
 	}
 	go keepAwake(ctx)
 	go watchForWake(ctx)
-	go watchLid(ctx, cfg)    // a closed lid wins over jobs (a Windows laptop)
-	go watchSleep(ctx, cfg)  // its jobs move before the machine sleeps (Linux)
-	go keepMacImages(ctx)    // a Mac downloads the VM images it runs jobs in
-	go keepWindowsImage(ctx) // a KVM host builds the Windows image its Windows jobs run in
-	go keepDisksTidy(ctx)    // hourly: what Takt keeps goes when unused for long, or its disk is short
+	go watchLid(ctx, cfg)   // a closed lid wins over jobs (a Windows laptop)
+	go watchSleep(ctx, cfg) // its jobs move before the machine sleeps (Linux)
+	if !standalone {
+		go keepMacImages(ctx)    // a Mac downloads the VM images it runs jobs in
+		go keepWindowsImage(ctx) // a KVM host builds the Windows image its Windows jobs run in
+	}
+	go keepDisksTidy(ctx) // hourly: what Takt keeps goes when unused for long, or its disk is short
 	hello := link.Hello{Machine: cfg.Name, Version: model.BuildVersion, OS: runtime.GOOS, Arch: runtime.GOARCH, VMsByDefault: cfg.VMsByDefault}
 	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
 	// A Mac's Local Network privacy: the log says so, and a file beside the
@@ -552,12 +551,23 @@ func runServe() int {
 	}
 	logf("takt worker: %s connecting to %s", cfg.Name, strings.Join(cfg.Addresses(), ", "))
 	err = link.Serve(ctx, cfg, hello, Handler(cfg.Name), logf)
+	for standalone && errors.Is(err, link.ErrStuck) && ctx.Err() == nil {
+		// No service manager starts a fresh worker: this one dials on.
+		logf("takt worker: %v; dialing on", err)
+		cfg.Token, cfg.Previous = saved.Token, saved.Previous // it may have got its own credential since
+		err = link.Serve(ctx, cfg, hello, Handler(cfg.Name), logf)
+	}
 	if ctx.Err() != nil && !goodbyeSent.Load() && systemShuttingDown() {
 		sayGoodbye(cfg)
 	}
 	if errors.Is(err, link.ErrStuck) {
 		logf("takt worker: %v", err)
 		return 1 // the service manager starts a fresh worker
+	}
+	if errors.Is(err, link.ErrRevoked) && standalone {
+		_ = os.Remove(linkConfigPath())
+		logf("takt worker: %s was removed from Takt; the next start needs a new join line. Delete %s to remove what it kept", cfg.Name, paths.Standalone())
+		return 1
 	}
 	if errors.Is(err, link.ErrRevoked) {
 		if _, sys := paths.SystemInstall(); sys {
@@ -594,6 +604,9 @@ func runServe() int {
 // systemShuttingDown says whether the system, not just this service, is
 // going down (launchd stops agents at logout and shutdown).
 func systemShuttingDown() bool {
+	if paths.Standalone() != "" {
+		return false // someone stopped it: its jobs run on, and it takes them up again
+	}
 	switch runtime.GOOS {
 	case "darwin":
 		// launchd stops agents at shutdown and logout; a reinstall stops one

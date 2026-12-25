@@ -1110,7 +1110,7 @@ func newTidyEnv(ctx context.Context, root string, measure bool) *tidyEnv {
 			return append(windowsImageItems(e, w), windowsProjectItems(e, w)...)
 		}
 	}
-	if runtime.GOOS == "darwin" && tartBin() != "" {
+	if runtime.GOOS == "darwin" && paths.Standalone() == "" && tartBin() != "" {
 		e.vmDisk = disks.at("the Mac's disk", tartHome())
 		e.vmImages = func(e *tidyEnv, ctx context.Context) []tidyItem {
 			list, err := tartOCIs(ctx)

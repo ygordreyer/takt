@@ -20,6 +20,8 @@ func RunCLI(args []string) int {
 		return runJoin(args[1:])
 	case "serve": // the worker service
 		return runServe()
+	case "standalone": // a worker in the foreground, from one folder
+		return runStandalone(args[1:])
 	case "supervise": // what Windows' Scheduled Task runs: keeps serve running
 		return runSupervise(args[1:])
 	case "service": // what a Windows system install's services run: the same, under the SCM

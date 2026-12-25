@@ -59,6 +59,9 @@ func capabilitiesPath() string { return filepath.Join(paths.CacheDir(), "capabil
 
 func readCapabilities() Capabilities {
 	var c Capabilities
+	if paths.Standalone() != "" {
+		return Capabilities{WindowsVMs: new(bool)} // it sets no VM up, whatever the coordinator asks
+	}
 	raw, err := os.ReadFile(capabilitiesPath())
 	if !os.IsNotExist(err) && (err != nil || json.Unmarshal(raw, &c) != nil) {
 		// An unreadable setting must never move a VM job into the login account.
@@ -134,6 +137,9 @@ func linuxVMOn() bool {
 // turned off it stops downloading. The probe is computed again, so the
 // coordinator sees what the machine now offers.
 func ApplyCapabilities(caps Capabilities) []string {
+	if paths.Standalone() != "" {
+		return []string{"a standalone worker runs no VMs, so nothing changed"}
+	}
 	old := readCapabilities()
 	var lines []string
 	if err := writeCapabilities(caps); err != nil {

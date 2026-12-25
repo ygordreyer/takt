@@ -86,6 +86,9 @@ func DefaultCacheDir() string { return defaultCacheDir(osEnv()) }
 func legacyStateDir(e env) string { return filepath.Join(e.home, ".local", "state", "takt") }
 
 func stateDir(e env) string {
+	if d := standalone(e.getenv); d != "" {
+		return filepath.Join(d, "state")
+	}
 	if d := e.getenv("TAKT_STATE_DIR"); d != "" {
 		return d
 	}
@@ -117,6 +120,9 @@ func stateDir(e env) string {
 }
 
 func cacheDir(e env) string {
+	if d := standalone(e.getenv); d != "" {
+		return filepath.Join(d, "cache")
+	}
 	if d := e.getenv("TAKT_CACHE_DIR"); d != "" {
 		return d
 	}
@@ -124,6 +130,9 @@ func cacheDir(e env) string {
 }
 
 func defaultCacheDir(e env) string {
+	if d := standalone(e.getenv); d != "" {
+		return filepath.Join(d, "cache")
+	}
 	if s, ok := e.sys(); ok {
 		return s.Cache
 	}
@@ -153,7 +162,7 @@ func localAppData(e env) string {
 // unit starts from the user manager's environment, not ours.
 func Overrides() []string {
 	var out []string
-	for _, k := range []string{"TAKT_STATE_DIR", "TAKT_CACHE_DIR", systemMarkerEnv, "TAKT_NO_SELF_UPDATE"} {
+	for _, k := range []string{"TAKT_STATE_DIR", "TAKT_CACHE_DIR", systemMarkerEnv, "TAKT_NO_SELF_UPDATE", StandaloneEnv} {
 		if v := os.Getenv(k); v != "" {
 			out = append(out, k+"="+v)
 		}

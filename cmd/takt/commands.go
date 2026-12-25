@@ -728,7 +728,7 @@ var commands = []*command{
 	{
 		name: "worker", passthrough: true, summary: "This machine's worker: its service and tools",
 		about: "This machine's worker. Its service and Takt's tools run these commands.",
-		usage: []string{"takt worker join|serve|..."},
+		usage: []string{"takt worker join|serve|...", "takt worker standalone --dir FOLDER [--url URL --pin PIN --token-file FILE]"},
 	},
 	{
 		name: "system", passthrough: true, summary: "Install Takt for the whole machine (installers run it)",

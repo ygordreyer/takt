@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"takt.now/takt/internal/model"
 )
@@ -86,4 +87,36 @@ func (s *Store) SetAcceptLabels(name string, labels []string) error {
 		}
 		return nil
 	})
+}
+
+// The fleet settings that say how much memory jobs leave free on each
+// machine (coord.MemorySettings).
+const (
+	MemoryPolicyKey = "memory_policy"
+	MemoryHeld      = "held"
+	SafetyMemKey    = "safety_mem_mb"
+)
+
+// safetyMem gives each machine its Machine.SafetyMemMB by the settings as
+// they are now: none unless the held policy is on, and never more than
+// half its memory.
+func (s *Store) safetyMem() (func(model.Machine) int, error) {
+	policy, err := s.FleetSetting(MemoryPolicyKey)
+	if err != nil {
+		return nil, err
+	}
+	set, err := s.FleetSetting(SafetyMemKey)
+	if err != nil {
+		return nil, err
+	}
+	mb, _ := strconv.Atoi(set)
+	return func(m model.Machine) int {
+		switch {
+		case policy != MemoryHeld:
+			return 0
+		case mb > 0:
+			return min(mb, m.MemTotalMB/2)
+		}
+		return model.DefaultSafetyMemMB(m.MemTotalMB)
+	}, nil
 }

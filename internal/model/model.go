@@ -229,11 +229,22 @@ type Machine struct {
 	// CommitAvailMB is what Windows can still commit (memory and page
 	// file), which may run out before its memory does. 0: not said.
 	CommitAvailMB int `json:"commit_avail_mb,omitempty"`
-	// MemUnusedMB is, on macOS, what neither programs, the system nor the
-	// compressor hold. MemAvailMB there counts what programs hold as
-	// available too, since macOS could compress it, so it doesn't fall as
-	// jobs grow. 0: not said.
+	// MemUnusedMB is, on macOS, what it gives a program at once, with
+	// nothing compressed or swapped: free, purgeable and file-backed pages.
+	// MemAvailMB there counts what programs hold as available too, since
+	// macOS could compress it, so it doesn't fall as jobs grow. 0: not said.
 	MemUnusedMB int `json:"mem_unused_mb,omitempty"`
+	// MemPressure is set while the system itself says memory is short
+	// ("warn" or "critical" on macOS, "critical" on Windows): it swaps, or
+	// is about to.
+	MemPressure string `json:"mem_pressure,omitempty"`
+	// SafetyMemMB is the least memory jobs promised theirs leave free
+	// here, whatever the person's programs use already: the store fills it
+	// in from the fleet's settings under the held policy, else it is 0.
+	SafetyMemMB int `json:"safety_mem_mb,omitempty"`
+	// CPUCheck is how fast a tiny process gets through here at the priority
+	// jobs run at (macOS, Windows). nil: its worker doesn't time one.
+	CPUCheck *CPUCheck `json:"cpu_check,omitempty"`
 	// MemPSI is Linux's memory pressure (PSI some avg10) outside Takt's
 	// jobs: what admission goes by. A job stalled at its own cap counts
 	// toward the host's figure too, but leaves the machine's memory free
@@ -291,6 +302,38 @@ type Machine struct {
 	// LastSleep is what its worker saw the last time it asked the OS to
 	// sleep (nil: never, or a worker too old to say).
 	LastSleep *SleepAttempt `json:"last_sleep,omitempty"`
+}
+
+// CPUCheck is the last tiny process a worker timed at the priority its
+// jobs get (worker/cpucheck.go).
+type CPUCheck struct {
+	TookMS  int       `json:"took_ms"`           // how long it took, or has taken so far
+	Waiting bool      `json:"waiting,omitempty"` // it isn't through yet
+	Slow    bool      `json:"slow,omitempty"`    // jobs would starve here: no new ones until it is quick again
+	Since   time.Time `json:"since,omitzero"`    // when it got slow
+}
+
+// CPUStarved says why m gets no new jobs for want of processor time, or "".
+func (m Machine) CPUStarved() string {
+	c := m.CPUCheck
+	if c == nil || !c.Slow {
+		return ""
+	}
+	d, step := time.Duration(c.TookMS)*time.Millisecond, 100*time.Millisecond
+	if d >= 10*time.Second {
+		step = time.Second
+	}
+	took := d.Round(step).String()
+	if c.Waiting {
+		return "starved: a tiny process at its jobs' priority has waited " + took + " for processor time"
+	}
+	return "starved: a tiny process at its jobs' priority took " + took + ", and it must be quick again first"
+}
+
+// DefaultSafetyMemMB is Machine.SafetyMemMB of a machine with totalMB
+// where the fleet sets none.
+func DefaultSafetyMemMB(totalMB int) int {
+	return min(4*1024, totalMB/4)
 }
 
 // SessionPressure is an agent session stalled at its own memory cap.
@@ -1029,6 +1072,7 @@ type Job struct {
 	// memory policy: use above it raises it, nothing lowers it. MemLimitMB
 	// is where it is stopped, when that isn't its size.
 	HoldMemMB    int     `json:"hold_mem_mb,omitempty"`
+	GuessFloorMB int     `json:"-"` // a queued job's HoldMemMB is a guess: it may start with less, down to this, and grow
 	MemLimitMB   int     `json:"mem_limit_mb,omitempty"`
 	PlaceNote    string  `json:"place_note,omitempty"` // why it runs in a VM while a machine that needs none is in the fleet
 	AvgCPUCores  float64 `json:"avg_cpu_cores,omitempty"`

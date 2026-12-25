@@ -43,6 +43,9 @@ func runFleet(stateDir string, args []string) {
 			return
 		}
 		printFleet(s)
+		if st, err := client.Status(context.Background()); err == nil {
+			printWithoutRoom(st.Machines)
+		}
 		for _, g := range held {
 			line := fmt.Sprintf("  %s held by %s", model.SeatWords(g.Seats), g.JobID)
 			if g.Machine != "" {
@@ -96,7 +99,7 @@ func printFleet(s coord.FleetSettings) {
 }
 
 type memorySetOptions struct {
-	policy, unknown, light, heavy, limit, lightFamilies, heavyFamilies *string
+	policy, unknown, light, heavy, limit, safety, lightFamilies, heavyFamilies *string
 }
 
 func defineMemorySetFlags(fs *flag.FlagSet) memorySetOptions {
@@ -106,6 +109,7 @@ func defineMemorySetFlags(fs *flag.FlagSet) memorySetOptions {
 		light:         fs.String("light-mem", "", "Held: the same for a light family, such as a linter or a test runner on a few files (4G)"),
 		heavy:         fs.String("heavy-mem", "", "Held: the same for a heavy family, such as a compiler or an image build (32G)"),
 		limit:         fs.String("native-limit", "", "Held: the least memory at which a native macOS or Windows job is stopped, however little it was promised (24G)"),
+		safety:        fs.String("safety-mem", "", "Held: the memory jobs always leave free on a computer, beside what its programs use (4G, or a quarter of a small computer's)"),
 		lightFamilies: fs.String("light-families", "", "Held: more programs that are light, comma-separated, such as 'terraform,npm run lint'"),
 		heavyFamilies: fs.String("heavy-families", "", "Held: more programs that are heavy"),
 	}
@@ -123,10 +127,28 @@ func (o memorySetOptions) change(flagName string, ch *coord.MemorySettingsChange
 		ch.HeavyMem = o.heavy
 	case "native-limit":
 		ch.NativeLimit = o.limit
+	case "safety-mem":
+		ch.SafetyMem = o.safety
 	case "light-families":
 		ch.LightFamilies = o.lightFamilies
 	case "heavy-families":
 		ch.HeavyFamilies = o.heavyFamilies
+	}
+}
+
+// printWithoutRoom names the machines that take no new jobs because of how
+// busy they are, whatever their jobs.
+func printWithoutRoom(machines []model.MachineStatus) {
+	for _, m := range machines {
+		if !m.Online {
+			continue
+		}
+		if why := m.CPUStarved(); why != "" {
+			fmt.Printf("  %s gets no new jobs, which would be %s\n", m.Name, why)
+		}
+		if m.MemPressure != "" && m.SafetyMemMB > 0 { // counts under the held policy
+			fmt.Printf("  %s gets no new jobs: its system says memory is short (%s)\n", m.Name, m.MemPressure)
+		}
 	}
 }
 
@@ -151,6 +173,7 @@ func printMemorySettings(s coord.MemorySettings) {
 	line("light-mem", size(s.LightMemMB), sched.GB(coord.DefaultLightMemMB))
 	line("heavy-mem", size(s.HeavyMemMB), sched.GB(coord.DefaultHeavyMemMB))
 	line("native-limit", size(s.NativeLimitMB), sched.GB(sched.DefaultNativeLimitMB))
+	line("safety-mem", size(s.SafetyMemMB), sched.GB(model.DefaultSafetyMemMB(1<<20)))
 	if len(s.LightFamilies) > 0 {
 		line("light-families", strings.Join(s.LightFamilies, ", "), "")
 	}

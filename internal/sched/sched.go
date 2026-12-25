@@ -52,6 +52,7 @@ type Action struct {
 	ClampMemMB   int // Set when the job asked more memory than any eligible machine can give
 	ClampNote    string
 	HoldMemMB    int    // the memory it is promised until it exits (held policy)
+	GuessMemMB   int    // the whole guess, where HoldMemMB is the part of it there was room for
 	Reason       string // a wait's why; a start's note when it runs in a VM a native machine wouldn't need
 }
 
@@ -593,6 +594,7 @@ func OffState(m model.Machine, now time.Time) string {
 func awakeAs(m model.Machine) model.Machine {
 	m.Online, m.AsleepSince = true, time.Time{}
 	m.CPUUsePct, m.MemAvailMB, m.MemUnusedMB, m.CommitAvailMB, m.MemPSI = 0, 0, 0, 0, 0
+	m.MemPressure, m.CPUCheck = "", nil
 	m.GPUs = slices.Clone(m.GPUs)
 	for i := range m.GPUs {
 		m.GPUs[i].MemUsedMB = 0
@@ -648,16 +650,22 @@ func Plan(snap Snapshot) []Action {
 		type cand struct {
 			m            model.Machine
 			grantedCores int
+			n            model.Needs // with its promise there
 		}
 		var candidates []cand
-		takesKept := func(m model.Machine) bool { return gpuHeld[m.Name] && gpuAskMB(m, n) > 0 || kept.from(m, n) }
+		takesKept := func(m model.Machine) bool {
+			return gpuHeld[m.Name] && gpuAskMB(m, n) > 0 || kept.from(m, guessedOn(m, j, n))
+		}
+		candidate := func(m model.Machine, cores int) cand {
+			return cand{m: m, grantedCores: cores, n: promisedOn(m, used[m.Name], j, n, kept)}
+		}
 		// Try a regular worker even at an elastic grant before paying for
 		// overflow. Image locality only breaks ties inside the chosen pool.
 		pool := regular
 		for pass := 0; pass < 2; pass++ {
 			for _, m := range pool {
 				if !takesKept(m) && MachineFitsNow(m, used[m.Name], j, n, now) {
-					candidates = append(candidates, cand{m: m, grantedCores: n.Cores})
+					candidates = append(candidates, candidate(m, n.Cores))
 				}
 			}
 			if len(candidates) == 0 && n.Cores > 1 {
@@ -670,7 +678,7 @@ func Plan(snap Snapshot) []Action {
 					elastic := n
 					elastic.Cores = min(freeCores, n.Cores)
 					if MachineFitsNow(m, used[m.Name], j, elastic, now) {
-						candidates = append(candidates, cand{m: m, grantedCores: elastic.Cores})
+						candidates = append(candidates, candidate(m, elastic.Cores))
 					}
 				}
 			}
@@ -722,17 +730,25 @@ func Plan(snap Snapshot) []Action {
 			if ao != bo {
 				return !ao
 			}
+			if j.GuessFloorMB > 0 && a.n.MemMB != b.n.MemMB {
+				return a.n.MemMB > b.n.MemMB
+			}
+			if j.GuessFloorMB > 0 {
+				if ar, br := heldRoomMB(a.m, used[a.m.Name]), heldRoomMB(b.m, used[b.m.Name]); ar != br {
+					return ar > br
+				}
+			}
 			if aw, bw := warm[a.m.Name], warm[b.m.Name]; short && aw != bw {
 				return aw
 			}
 			if av, bv := inAvoidableVM(a.m, j), inAvoidableVM(b.m, j); av != bv {
 				return !av
 			}
-			if al, bl := slotsLost(a.m, used[a.m.Name], n.MemMB, snap.SlotMemMB), slotsLost(b.m, used[b.m.Name], n.MemMB, snap.SlotMemMB); al != bl {
+			if al, bl := slotsLost(a.m, used[a.m.Name], a.n.MemMB, snap.SlotMemMB), slotsLost(b.m, used[b.m.Name], b.n.MemMB, snap.SlotMemMB); al != bl {
 				return al < bl
 			}
-			as := math.Round(100 * spreadScore(a.m, used[a.m.Name], a.grantedCores, n.MemMB))
-			bs := math.Round(100 * spreadScore(b.m, used[b.m.Name], b.grantedCores, n.MemMB))
+			as := math.Round(100 * spreadScore(a.m, used[a.m.Name], a.grantedCores, a.n.MemMB))
+			bs := math.Round(100 * spreadScore(b.m, used[b.m.Name], b.grantedCores, b.n.MemMB))
 			if as != bs {
 				return as > bs
 			}
@@ -789,6 +805,8 @@ func Plan(snap Snapshot) []Action {
 			}
 		}
 
+		whole := n.MemMB
+		n = best.n
 		start := Action{
 			Kind:         ActionStart,
 			JobID:        j.ID,
@@ -797,6 +815,9 @@ func Plan(snap Snapshot) []Action {
 		}
 		if j.HoldMemMB > 0 {
 			start.HoldMemMB = n.MemMB
+			if n.MemMB < whole {
+				start.GuessMemMB = whole
+			}
 		}
 		if clampNote != "" {
 			start.ClampMemMB = n.MemMB

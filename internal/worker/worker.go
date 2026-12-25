@@ -44,6 +44,8 @@ type ExecRequest struct {
 	// keeps MemKeepMB free (memgrowth.go).
 	MemLimitMB int `json:"mem_limit_mb,omitempty"`
 	MemKeepMB  int `json:"mem_keep_mb,omitempty"`
+	// MemSafetyMB is really free there whatever the person's programs use.
+	MemSafetyMB int `json:"mem_safety_mb,omitempty"`
 	// MemOrigin says how the job got its cap MemMB (MemDefault, MemLearned,
 	// MemAsked; "" unknown), and MemAskedMB what it asked with --mem, so a
 	// job stuck at its cap can say why it had that cap.
@@ -177,7 +179,8 @@ func Probe(name string, freshPower bool) model.Machine {
 	}
 	_, m.SystemService = paths.SystemInstall()
 	m.MemTotalMB, m.MemAvailMB, m.MemPSI = probeMemory()
-	m.CommitAvailMB, m.MemUnusedMB = probeCommit(), probeUnused(m.MemTotalMB)
+	m.CommitAvailMB, m.MemUnusedMB = probeCommit(), probeUnused()
+	m.MemPressure = memPressureNow()
 	m.MemPSI, m.MemPSIJobs, m.SessionsAtCap, m.JobsMemPSI = machineMemPressure(m.MemPSI)
 	var containersMB, hereMB int
 	m.JobsMemMB, containersMB, hereMB, m.MemMeasured = jobsMemoryHere()

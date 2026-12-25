@@ -19,6 +19,7 @@ type simJob struct {
 	runs    time.Duration
 	begun   time.Time
 	done    time.Time
+	stopped time.Time // it grew past its promise and found no room
 }
 
 // fleetSim runs Plan once a second against machines whose free memory is
@@ -47,12 +48,16 @@ func newFleetSim(t *testing.T, held bool, sizesGB ...int) *fleetSim {
 
 func (s *fleetSim) submit(id, kind string, firstMB int, runs time.Duration, useMB func(time.Duration) int) *simJob {
 	j := &simJob{job: model.Job{ID: id, Kind: kind, Project: "p", State: model.StateQueued, CreatedAt: s.now}, firstMB: firstMB, runs: runs, useMB: useMB}
+	if s.machines[0].OS == "darwin" {
+		j.job.Needs.Features = []string{"darwin"}
+	}
 	s.jobs = append(s.jobs, j)
 	return j
 }
 
 func (s *fleetSim) step() {
 	s.now = s.now.Add(time.Second)
+	s.stopWhatFindsNoRoom()
 	use, byJob := map[string]int{}, map[string]map[string]int{}
 	var running, queued []model.Job
 	for _, j := range s.jobs {
@@ -66,11 +71,14 @@ func (s *fleetSim) step() {
 			}
 			byJob[j.job.Machine][j.job.ID] = mb
 			use[j.job.Machine] += mb
+			if j.job.HoldMemMB > 0 {
+				j.job.HoldMemMB = max(j.job.HoldMemMB, mb) // as the coordinator raises it
+			}
 			running = append(running, j.job)
 		}
 		if j.job.State == model.StateQueued {
 			if j.job.HoldMemMB = 0; s.held {
-				j.job.HoldMemMB = Promise(j.job, s.history, j.firstMB)
+				SetPromise(&j.job, s.history, j.firstMB)
 			}
 			queued = append(queued, j.job)
 		}
@@ -256,4 +264,176 @@ func TestHeldUnknownJobsTakeTurnsOnTheLargestSmallMachine(t *testing.T) {
 	if len(s.over) > 0 {
 		t.Errorf("overcommitted: %s", s.over[0])
 	}
+}
+
+// stopWhatFindsNoRoom does what the worker does on macOS and Windows: a job
+// that uses more than its promise is stopped once the machine has nothing
+// left beside the margin and what its other jobs may still take.
+func (s *fleetSim) stopWhatFindsNoRoom() {
+	for _, m := range s.machines {
+		if !s.held || m.OS == "linux" {
+			continue
+		}
+		free := m.MemTotalMB - s.baseMB[m.Name]
+		var on []*simJob
+		for _, j := range s.jobs {
+			if j.job.State == model.StateRunning && j.job.Machine == m.Name {
+				on = append(on, j)
+				free -= max(j.job.HoldMemMB, j.useMB(s.now.Sub(j.begun)))
+			}
+		}
+		for _, j := range on {
+			if mb := j.useMB(s.now.Sub(j.begun)); mb > j.job.HoldMemMB && free < safetyMemMB(m) {
+				j.job.State, j.stopped = model.StateFailed, s.now
+				free += mb
+			}
+		}
+	}
+}
+
+// nativeFleet is a fleet whose computers run jobs beside a person's
+// programs, as macOS and Windows do.
+func nativeFleet(t *testing.T, sizesGB ...int) *fleetSim {
+	s := newFleetSim(t, true, sizesGB...)
+	for i := range s.machines {
+		m := &s.machines[i]
+		m.OS, m.Arch, m.Features = "darwin", "arm64", []string{"darwin", "macos-native"}
+		m.MemMeasured, m.CPUPSIMeasured = false, false
+	}
+	return s
+}
+
+// growing is what a job uses that sits at 2 GB for flat and then takes
+// 1 GB a second up to toMB.
+func growing(flat time.Duration, toMB int) func(time.Duration) int {
+	return func(ran time.Duration) int {
+		return min(2*gbMB+int(max(ran-flat, 0)/time.Second)*gbMB, toMB)
+	}
+}
+
+// Commands nobody has seen run start at once on whichever computer has the
+// most room, with what it has where that is less than the guess.
+func TestUnknownJobsStartWhereThereIsRoom(t *testing.T) {
+	s := nativeFleet(t, 48, 16)
+	s.baseMB["m48"] = 40 * gbMB // busy with its person's programs: 4 GB
+	var jobs []*simJob
+	for i := range 2 {
+		jobs = append(jobs, s.submit(fmt.Sprintf("u%d", i), fmt.Sprintf("u%d", i), 32*gbMB, time.Minute, growing(10*time.Second, 6*gbMB)))
+	}
+	s.step()
+	first, second := jobs[0].job, jobs[1].job
+	if first.Machine != "m16" || first.HoldMemMB != 10*gbMB {
+		t.Errorf("the first is on %q with %s, want m16 with the 10 GB it has", first.Machine, GB(first.HoldMemMB))
+	}
+	if second.Machine != "m48" || second.HoldMemMB != 4*gbMB {
+		t.Errorf("the second is on %q with %s, want m48 with 4 GB", second.Machine, GB(second.HoldMemMB))
+	}
+	for range 90 {
+		s.step()
+	}
+	if jobs[0].done.IsZero() {
+		t.Error("the first never ended, with room to grow")
+	}
+	if jobs[1].stopped.IsZero() {
+		t.Error("the second grew into the margin and was not stopped")
+	}
+	if len(s.over) > 0 {
+		t.Errorf("overcommitted: %s", s.over[0])
+	}
+}
+
+// A guess started small grows in place while there is room, and nothing
+// starts on the room it took.
+func TestUnknownJobGrowsPastASmallPromise(t *testing.T) {
+	s := nativeFleet(t, 64)
+	known := s.submit("known", "known", 0, 20*time.Second, func(time.Duration) int { return 40 * gbMB })
+	known.job.Needs.MemMB = 40 * gbMB
+	s.step()
+	u := s.submit("u", "u", 32*gbMB, 2*time.Minute, growing(30*time.Second, 30*gbMB))
+	s.step()
+	if u.job.HoldMemMB >= 20*gbMB || u.begun.IsZero() {
+		t.Fatalf("started %v with %s beside a 40 GB job", !u.begun.IsZero(), GB(u.job.HoldMemMB))
+	}
+	for range 150 {
+		s.step()
+	}
+	if u.done.IsZero() || u.job.HoldMemMB != 30*gbMB {
+		t.Errorf("done %v, promise %s", !u.done.IsZero(), GB(u.job.HoldMemMB))
+	}
+}
+
+func TestNativeFleetNeverOvercommits(t *testing.T) {
+	for _, count := range []int{10, 20, 40} {
+		s := nativeFleet(t, 48, 16, 127, 96, 63, 191)
+		s.history["t"] = model.HistoryStats{Project: "p", Kind: "unit", Samples: 5, SizeRuns: 5, PassCount: 5, PeakMemMB: 700, P95MemMB: 700, P50MemMB: 700, P95AvgCores: 0.5}
+		var unknown, small []*simJob
+		for i := range count {
+			unknown = append(unknown, s.submit(fmt.Sprintf("big%d", i), fmt.Sprintf("big%d", i), 32*gbMB, 12*time.Minute, growing(7*time.Minute, 30*gbMB)))
+		}
+		for sec := range 40 * 60 {
+			if sec%5 == 0 && sec < 20*60 {
+				small = append(small, s.submit(fmt.Sprintf("small%d", sec), "unit", 4*gbMB, 20*time.Second, func(time.Duration) int { return 700 }))
+			}
+			s.step()
+		}
+		if len(s.over) > 0 {
+			t.Fatalf("overcommitted %d times, first %s", len(s.over), s.over[0])
+		}
+		done, stopped := 0, 0
+		var last time.Duration
+		for _, j := range unknown {
+			if !j.done.IsZero() {
+				done++
+			}
+			if !j.stopped.IsZero() {
+				stopped++
+			}
+			last = max(last, j.begun.Sub(j.job.CreatedAt))
+		}
+		if done+stopped != count {
+			t.Errorf("%d done and %d stopped of %d", done, stopped, count)
+		}
+		if count == 10 && (stopped > 0 || last > time.Second) {
+			t.Errorf("%d stopped, the last started after %s, with room for all of them", stopped, last)
+		}
+		var worst time.Duration
+		for _, j := range small {
+			if j.done.IsZero() {
+				t.Fatalf("%s never ended", j.job.ID)
+			}
+			worst = max(worst, j.begun.Sub(j.job.CreatedAt))
+		}
+		t.Logf("%d unknown jobs: %d done, %d stopped for want of room, the last started after %s; longest wait of %d small tests %s; most used (MB) %v", count, done, stopped, last, len(small), worst, s.most)
+	}
+}
+
+// Unknown jobs that keep coming take what is free at once, and still don't
+// keep a big one of known size from its turn.
+func TestGuessesDontStarveAnOlderBigJob(t *testing.T) {
+	s := nativeFleet(t, 96)
+	unknown := func(sec int) {
+		if sec%10 == 0 {
+			s.submit(fmt.Sprintf("u%d", sec), fmt.Sprintf("u%d", sec), 32*gbMB, 90*time.Second, func(time.Duration) int { return 3 * gbMB })
+		}
+	}
+	for sec := range 60 {
+		unknown(sec)
+		s.step()
+	}
+	big := s.submit("big", "big", 0, 2*time.Minute, func(time.Duration) int { return 50 * gbMB })
+	big.job.Needs.MemMB = 60 * gbMB
+	for sec := 60; sec < 600; sec++ {
+		unknown(sec)
+		s.step()
+	}
+	if big.begun.IsZero() {
+		t.Fatal("the big job never started")
+	}
+	if w := big.begun.Sub(big.job.CreatedAt); w > HoldAfter+95*time.Second {
+		t.Errorf("the big job waited %s", w)
+	}
+	if len(s.over) > 0 {
+		t.Errorf("overcommitted: %s", s.over[0])
+	}
+	t.Logf("the big job waited %s", big.begun.Sub(big.job.CreatedAt))
 }

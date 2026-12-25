@@ -292,6 +292,10 @@ func (s *Store) SetMachineOrder(names []string) error {
 }
 
 func (s *Store) ListMachines() ([]model.Machine, error) {
+	safety, err := s.safetyMem()
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.Query(`SELECT data FROM machines ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -307,6 +311,7 @@ func (s *Store) ListMachines() ([]model.Machine, error) {
 		if err != nil {
 			return nil, err
 		}
+		m.SafetyMemMB = safety(m)
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -325,6 +330,11 @@ func (s *Store) GetMachine(name string) (model.Machine, bool, error) {
 	if err != nil {
 		return model.Machine{}, false, err
 	}
+	safety, err := s.safetyMem()
+	if err != nil {
+		return model.Machine{}, false, err
+	}
+	m.SafetyMemMB = safety(m)
 	return m, true, nil
 }
 

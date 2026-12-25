@@ -128,7 +128,7 @@ func MemMaxMB(m model.Machine, j model.Job) (mb int, why string) {
 	if m.InteractiveMode() {
 		kept = "kept free for interactive use"
 	}
-	h := memHeadroomMB(m)
+	h := max(memHeadroomMB(m), m.SafetyMemMB)
 	return m.MemTotalMB - h, fmt.Sprintf("its %s of RAM less the %s Takt %s", fmtGB(m.MemTotalMB), fmtGB(h), kept)
 }
 

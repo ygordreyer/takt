@@ -103,6 +103,9 @@ type Fetcher struct {
 // Build is build from release version, checked against the release's
 // signed checksums: the archive is downloaded once for all its builds.
 func (f *Fetcher) Build(ctx context.Context, version, build string) ([]byte, error) {
+	if Off() {
+		return nil, ErrOff
+	}
 	archive, member, err := ArchiveFor(build, version)
 	if err != nil {
 		return nil, err

@@ -43,6 +43,9 @@ func (r Result) Fresh(want string, now time.Time) bool {
 
 // WriteRequest asks root for want (the worker's side).
 func WriteRequest(state, want string) error {
+	if Off() {
+		return ErrOff
+	}
 	if !IsRelease(want) {
 		return fmt.Errorf("%q isn't a release's version", want)
 	}

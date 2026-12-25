@@ -148,12 +148,12 @@ func localAppData(e env) string {
 	return filepath.Join(e.home, "AppData", "Local")
 }
 
-// Overrides are the directory overrides set in this process's environment,
+// Overrides are Takt's own settings set in this process's environment,
 // as NAME=VALUE, for processes that don't inherit it: a transient systemd
 // unit starts from the user manager's environment, not ours.
 func Overrides() []string {
 	var out []string
-	for _, k := range []string{"TAKT_STATE_DIR", "TAKT_CACHE_DIR", systemMarkerEnv} {
+	for _, k := range []string{"TAKT_STATE_DIR", "TAKT_CACHE_DIR", systemMarkerEnv, "TAKT_NO_SELF_UPDATE"} {
 		if v := os.Getenv(k); v != "" {
 			out = append(out, k+"="+v)
 		}

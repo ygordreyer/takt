@@ -266,6 +266,10 @@ func parsePacmanInfo(out string) []string {
 // worker's log, takt status and takt doctor.
 func Apply(ctx context.Context, o Owner, current, want string, r Runner) Result {
 	res := Result{Want: want, At: time.Now().UTC()}
+	if Off() {
+		res.Detail, res.Fix = OffNote(current, want)
+		return res
+	}
 	f := Facts{Current: current, Want: want, Owner: o, CanRun: true}
 	p := Decide(f)
 	if p.Action == Query {

@@ -15,6 +15,7 @@ import (
 
 	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/registry"
+	"takt.now/takt/internal/selfupdate"
 )
 
 // The takt inside a Linux VM (a Mac's Tart VM, a Windows machine's WSL 2
@@ -57,6 +58,9 @@ func stageVMBuild(ctx context.Context, get coordGetter, dir, arch, version strin
 		if st, err := os.Stat(dst); err == nil && st.Size() > 0 {
 			return dst, nil
 		}
+	}
+	if selfupdate.Off() {
+		return "", fmt.Errorf("takt %s for Linux isn't in %s: %w", version, dst, selfupdate.ErrOff)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err

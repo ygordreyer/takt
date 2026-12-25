@@ -67,6 +67,18 @@ func Calls(name string) map[string]link.Command {
 			}
 			return nil, Stop(args[0])
 		},
+		// revoke <job> <attempt>: take back an attempt's launch permission,
+		// or say it was used.
+		"revoke": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+			if len(args) != 2 {
+				return nil, errArgs
+			}
+			attempt, err := strconv.Atoi(args[1])
+			if err != nil {
+				return nil, errArgs
+			}
+			return Revoke(args[0], attempt)
+		},
 		// reap: stop job processes the coordinator no longer runs.
 		"reap": func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
 			var req ReapRequest

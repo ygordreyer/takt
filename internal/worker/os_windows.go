@@ -108,6 +108,9 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) ExecResult {
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutSec)*time.Second)
 		defer cancel()
 	}
+	if err := req.launch(); err != nil {
+		return refusedLaunch(err)
+	}
 	// Takt sends no prepare command for --here.
 	res := runCapped(ctx, jobObjectName(req.JobID, req.Attempt), winCommandLine(req.Command), req.WorkDir, req.Env, req.MemMB, req.Interactive, out)
 	if ctx.Err() == context.DeadlineExceeded {

@@ -115,6 +115,9 @@ func runContainerInLinuxVM(ctx context.Context, req ExecRequest, repoRoot string
 	// Mac's, which travels on stdin only like the secrets.
 	req.Registry = registryFor(req)
 	payload, _ := json.Marshal(vmJobRequest{Request: req, RepoRoot: repoRoot, ObjectsDir: req.objectsDir, WithObjects: req.withObjects})
+	if err := req.launch(); err != nil {
+		return refusedLaunch(err)
+	}
 	// The job's log comes back on stderr, its result alone on stdout.
 	cmd := exec.CommandContext(ctx, tartBin(), "exec", "-i", LinuxVMName, vmBin, "worker", "vm-container")
 	cmd.Stdin = strings.NewReader(string(payload))

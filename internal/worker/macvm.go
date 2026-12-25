@@ -84,6 +84,9 @@ func runInMacVM(ctx context.Context, req ExecRequest, checkout string, out io.Wr
 		dir = macVMShare + "/" + filepath.ToSlash(rel)
 	}
 	script := macVMScript(req.Env, dir, req.PrepareCmd, req.Command)
+	if err := req.launch(); err != nil {
+		return refusedLaunch(err)
+	}
 	// The script goes on stdin so secrets never show in a process list.
 	ex := exec.CommandContext(ctx, tartBin(), "exec", "-i", booted.name, "/bin/bash", "-l", "-s")
 	ex.Stdin = strings.NewReader(script)

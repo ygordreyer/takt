@@ -56,6 +56,7 @@ type ExecRequest struct {
 	RemoteGitURL  string   `json:"remote_git_url,omitempty"`
 	// Filled in memory after decryption. Never forward a plain --env value.
 	openedSecrets map[string]string
+	gate          *launchGate // the attempt's launch permission (launch.go)
 	// With are the repositories the job builds against (takt run --with),
 	// checked out beside its own, which then sits at RepoPath under the
 	// job's root (gitship.Layout).

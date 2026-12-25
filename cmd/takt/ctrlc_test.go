@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"takt.now/takt/internal/coord"
+	"takt.now/takt/internal/model"
 )
 
 // Ctrl+C in a takt run tells the coordinator, which then says "you stopped
@@ -22,7 +23,7 @@ import (
 // takt run exits 130.
 func TestCtrlCStopsTheJobItsTaktRunWaitsFor(t *testing.T) {
 	if dir := os.Getenv("TAKT_CTRLC_STATE"); dir != "" {
-		stop := cancelOnCtrlC(dir, "job-1")
+		stop := cancelOnSignal(dir, model.Job{ID: "job-1"}, nil)
 		defer stop()
 		fmt.Println("ready")
 		time.Sleep(20 * time.Second)

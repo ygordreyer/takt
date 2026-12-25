@@ -239,7 +239,7 @@ func userBusPath(getenv func(string) string, uid int) string {
 }
 
 func (req ExecRequest) processArgs() []string {
-	wrapper := append([]string(nil), req.wrapper...)
+	wrapper := append(append([]string(nil), req.startWith...), req.wrapper...)
 	if req.sandboxHelper != "" {
 		return append(wrapper, req.sandboxHelper)
 	}
@@ -310,6 +310,33 @@ func plainProcessNote(goos string, memMB int) string {
 	return fmt.Sprintf("takt: running here as a plain process (no systemd user session on this machine); Takt stops its processes at its %s memory cap", formatMemCap(memMB))
 }
 
+// hostJobEnv is the environment a job run on this machine itself starts
+// from, before what it brings.
+func hostJobEnv() []string {
+	env := withoutWrapper(os.Environ())
+	// The runner's environment is the service manager's, which may lack the
+	// user's own tool directories; a job here finds what the user's shell does.
+	if home, err := os.UserHomeDir(); err == nil {
+		var present []string
+		for _, d := range []string{
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".local", "share", "mise", "shims"),
+			filepath.Join(home, ".cargo", "bin"),
+			filepath.Join(home, ".nix-profile", "bin"),
+			"/usr/local/bin",
+			"/nix/var/nix/profiles/default/bin",
+		} {
+			if st, err := os.Stat(d); err == nil && st.IsDir() {
+				present = append(present, d)
+			}
+		}
+		if len(present) > 0 {
+			env = append(env, "PATH="+strings.Join(present, ":")+":"+os.Getenv("PATH"))
+		}
+	}
+	return env
+}
+
 // Exec runs a command in place, in one systemd scope capped at req.MemMB:
 // a --here job, or `takt run` while the coordinator is down. Where there
 // is no systemd user session (a Mac, a container) it runs as a process
@@ -356,6 +383,9 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		}
 		return ExecResult{ExitCode: 1, InfraError: err.Error()}
 	}
+	if req.startWith, err = req.starter(); err != nil {
+		return ExecResult{ExitCode: 1, InfraError: err.Error()}
+	}
 	jobEnv := req.Env
 	if runAs != "" {
 		// The person's session (their display, bus, compositor) reaches the
@@ -389,27 +419,7 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		}
 		cmd.Dir = req.WorkDir
 	}
-	env := withoutWrapper(os.Environ())
-	// The runner's environment is the service manager's, which may lack the
-	// user's own tool directories; a job here finds what the user's shell does.
-	if home, err := os.UserHomeDir(); err == nil {
-		var present []string
-		for _, d := range []string{
-			filepath.Join(home, ".local", "bin"),
-			filepath.Join(home, ".local", "share", "mise", "shims"),
-			filepath.Join(home, ".cargo", "bin"),
-			filepath.Join(home, ".nix-profile", "bin"),
-			"/usr/local/bin",
-			"/nix/var/nix/profiles/default/bin",
-		} {
-			if st, err := os.Stat(d); err == nil && st.IsDir() {
-				present = append(present, d)
-			}
-		}
-		if len(present) > 0 {
-			env = append(env, "PATH="+strings.Join(present, ":")+":"+os.Getenv("PATH"))
-		}
-	}
+	env := hostJobEnv()
 	workers := jobWorkers(req.Cores, runtime.NumCPU())
 	if workers > 0 {
 		env = append(env, fmt.Sprintf("TAKT_CORES=%d", workers))
@@ -444,7 +454,15 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 	cmd.Stderr = out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	if err := req.launch(); err != nil {
+	if missing := req.missingProgram(req.WorkDir, cmd.Env, false); missing != "" {
+		return req.withoutProgram(missing, out)
+	}
+	if len(req.startWith) > 0 {
+		if err := req.gate.mark(readyFile); err != nil {
+			return ExecResult{ExitCode: 1, InfraError: err.Error()}
+		}
+		defer func() { req.settleStarter(ctx, &result) }()
+	} else if err := req.launch(ctx); err != nil {
 		return refusedLaunch(err)
 	}
 	startTime := time.Now()
@@ -759,7 +777,7 @@ func runNativeMacJob(ctx context.Context, req ExecRequest, out io.Writer) ExecRe
 func runNativeCheckout(ctx context.Context, req ExecRequest, out io.Writer) ExecResult {
 	start := time.Now()
 	if why := tidyBeforeJob(out); why != "" {
-		return ExecResult{ExitCode: 1, InfraError: why}
+		return req.withoutRoom(why)
 	}
 	root, repo, objects, err := checkoutJob("", req, req.RemoteGitURL, true, out)
 	if err != nil {

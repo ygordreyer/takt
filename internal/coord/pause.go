@@ -173,6 +173,7 @@ func backToQueue(j *model.Job) {
 	j.State = model.StateQueued
 	j.Machine, j.VM, j.PlaceNote = "", "", ""
 	j.Requeues++
+	j.Starting, j.Permit = false, nil
 	j.StartedAt = time.Time{}
 	j.Reason = ""
 	if j.AskedCores > 0 {

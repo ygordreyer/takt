@@ -714,6 +714,25 @@ func tidyBeforeJob(out io.Writer) string {
 	return fmt.Sprintf("this machine's disk has less than %d%% free after Takt removed what it could (%s)", least, strings.Join(rep.Short, ", "))
 }
 
+// withoutRoom ends an attempt that found the disk too full. It uses up the
+// attempt first, so nothing of it can start any more. In a VM only its host
+// could do that, and the job had its start when the VM took it.
+func (req *ExecRequest) withoutRoom(why string) ExecResult {
+	res := ExecResult{ExitCode: 1, InfraError: why, NoRoom: workDisk(context.Background())}
+	if res.NoRoom == nil {
+		res.NoRoom = &model.VMDisk{Name: "disk", At: time.Now()}
+	}
+	if req.gate == nil || req.gate.used {
+		return res
+	}
+	if err := createOnce(req.gate.dir, launchFile, launchVoided); err == nil {
+		res.InfraError = LaunchVoid + ": " + why
+	} else if _, voided := launchState(req.gate.dir); voided {
+		res.InfraError = LaunchVoid
+	}
+	return res
+}
+
 // runTidyDiskCLI is `takt worker tidy-disk [--vm]`: one pass, then what it
 // freed and Docker's disk as JSON on stdout. A Mac runs it in its Linux VM
 // and a Windows machine in its WSL distro, with --vm: everything in that

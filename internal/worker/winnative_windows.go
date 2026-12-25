@@ -31,7 +31,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 	// Takt can't start itself): never while it works.
 	defer keepSystemAwake()()
 	if why := tidyBeforeJob(out); why != "" { // a checkout needs room
-		return ExecResult{ExitCode: 1, InfraError: why}
+		return req.withoutRoom(why)
 	}
 	root, repoRoot, objects, err := checkoutJob("", req, req.RemoteGitURL, true, out)
 	if err != nil {
@@ -44,9 +44,10 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 		dir = filepath.Join(repoRoot, sub)
 	}
 	checkoutSec := time.Since(start).Seconds()
-	if err := req.launch(); err != nil {
-		return refusedLaunch(err)
+	if missing := req.missingProgram(dir, jobEnv(withoutWrapper(os.Environ()), req.Env), true); missing != "" {
+		return req.withoutProgram(missing, out)
 	}
+	launch := func() error { return req.launch(ctx) }
 	fmt.Fprintf(out, "takt: running on Windows (%s)\n", formatMemCap(req.MemMB))
 	runStart := time.Now()
 	if req.sandboxHelper != "" {
@@ -60,7 +61,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 		cmd.Env = withoutWrapper(os.Environ())
 		cmd.Dir = filepath.Dir(req.sandboxHelper)
 		cmd.Stdin = bytes.NewReader(req.sandboxInput(root))
-		res := runCappedProcess(ctx, jobObjectName(req.JobID, req.Attempt), cmd, memBoundsOf(req), req.Interactive, out)
+		res := runCappedProcess(ctx, jobObjectName(req.JobID, req.Attempt), cmd, memBoundsOf(req), req.Interactive, launch, out)
 		res.CheckoutSec, res.RunSec = checkoutSec, time.Since(runStart).Seconds()
 		return res
 	}
@@ -68,7 +69,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 	if req.PrepareCmd != "" {
 		// Prepare runs first, as cmd.exe runs it; the job runs only if it passes.
 		fmt.Fprintf(out, "takt: preparing: %s\n", req.PrepareCmd)
-		pres := runCapped(ctx, req.wrapper, jobObjectName(req.JobID, req.Attempt)+"-prepare", winCommandLine(req.PrepareCmd), dir, req.Env, memBoundsOf(req), req.Interactive, out)
+		pres := runCapped(ctx, req.wrapper, jobObjectName(req.JobID, req.Attempt)+"-prepare", winCommandLine(req.PrepareCmd), dir, req.Env, memBoundsOf(req), req.Interactive, launch, out)
 		if pres.ExitCode != 0 || pres.InfraError != "" {
 			if pres.InfraError == "" && pres.FailReason == "" {
 				fmt.Fprintln(out, prepareFailedLine(pres.ExitCode))
@@ -79,7 +80,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 		prepSec = time.Since(runStart).Seconds()
 	}
 	cmdStart := time.Now()
-	res := runCapped(ctx, req.wrapper, jobObjectName(req.JobID, req.Attempt), winCommandLine(req.Command), dir, req.Env, memBoundsOf(req), req.Interactive, out)
+	res := runCapped(ctx, req.wrapper, jobObjectName(req.JobID, req.Attempt), winCommandLine(req.Command), dir, req.Env, memBoundsOf(req), req.Interactive, launch, out)
 	res.CheckoutSec, res.PrepareSec, res.RunSec = checkoutSec, prepSec, time.Since(cmdStart).Seconds()
 	return res
 }
@@ -96,7 +97,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 // aborts with STATUS_STACK_BUFFER_OVERRUN); so the job is stopped the
 // moment it reaches the cap, as on Linux, and the coordinator runs it
 // again with more.
-func runCapped(ctx context.Context, wrapper []string, name, cmdline, dir string, env []string, mem memBounds, interactive bool, out io.Writer) ExecResult {
+func runCapped(ctx context.Context, wrapper []string, name, cmdline, dir string, env []string, mem memBounds, interactive bool, launch func() error, out io.Writer) ExecResult {
 	prog, line := "cmd.exe", cmdExeLine(cmdline)
 	if len(wrapper) > 0 {
 		wrapped, err := wrapCmdLine(wrapper, line)
@@ -109,10 +110,10 @@ func runCapped(ctx context.Context, wrapper []string, name, cmdline, dir string,
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line}
 	cmd.Dir = dir
 	cmd.Env = jobEnv(withoutWrapper(os.Environ()), env)
-	return runCappedProcess(ctx, name, cmd, mem, interactive, out)
+	return runCappedProcess(ctx, name, cmd, mem, interactive, launch, out)
 }
 
-func runCappedProcess(ctx context.Context, name string, cmd *exec.Cmd, mem memBounds, interactive bool, out io.Writer) ExecResult {
+func runCappedProcess(ctx context.Context, name string, cmd *exec.Cmd, mem memBounds, interactive bool, launch func() error, out io.Writer) ExecResult {
 	memMB := mem.limitMB
 	jobName, err := windows.UTF16PtrFromString(name)
 	if err != nil {
@@ -157,6 +158,13 @@ func runCappedProcess(ctx context.Context, name string, cmd *exec.Cmd, mem memBo
 	if err == nil {
 		err = windows.AssignProcessToJobObject(job, h)
 		windows.CloseHandle(h)
+	}
+	if err == nil && launch != nil {
+		if refused := launch(); refused != nil {
+			_ = windows.TerminateJobObject(job, 1)
+			_ = cmd.Wait()
+			return refusedLaunch(refused)
+		}
 	}
 	if err == nil {
 		err = resumeProcess(cmd.Process.Pid)

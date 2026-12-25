@@ -317,7 +317,7 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 	if !c.grantLaunch(&j, host, name, false) {
 		return true
 	}
-	if err := c.remoteForJob(vm, j).StartDetachedJob(ctx, req); err != nil {
+	if err := c.sendStart(ctx, &j, vm, name, req); err != nil {
 		c.handleInfraFailure(j, host, "start on the Windows VM: "+err.Error(), 0)
 		return true
 	}

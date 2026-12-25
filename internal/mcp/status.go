@@ -185,6 +185,7 @@ func jobDetails(st model.StatusSummary, caller model.Caller, id string) (string,
 				if !caller.Owns(j) {
 					j = j.Private()
 				}
+				j.State = j.Shown()
 				b, _ := json.MarshalIndent(j, "", "  ")
 				return string(b), nil
 			}

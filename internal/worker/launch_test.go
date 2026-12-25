@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,7 +31,7 @@ func TestARevokedAttemptNeverLaunches(t *testing.T) {
 		}
 	}
 	req := ExecRequest{JobID: "j1", gate: &launchGate{dir: dir}}
-	if err := req.launch(); err == nil {
+	if err := req.launch(context.Background()); err == nil {
 		t.Fatal("a revoked attempt launched")
 	}
 	if err := StartDetached(ExecRequest{JobID: "j1"}); err == nil {
@@ -42,7 +43,7 @@ func TestALaunchedAttemptCantBeRevoked(t *testing.T) {
 	dir := launchDir(t, "j2")
 	req := ExecRequest{JobID: "j2", gate: &launchGate{dir: dir}}
 	for range 2 { // each step of the same runner asks
-		if err := req.launch(); err != nil {
+		if err := req.launch(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -50,7 +51,7 @@ func TestALaunchedAttemptCantBeRevoked(t *testing.T) {
 		t.Fatalf("revoke: %+v %v", res, err)
 	}
 	other := ExecRequest{JobID: "j2", gate: &launchGate{dir: dir}}
-	if err := other.launch(); err == nil {
+	if err := other.launch(context.Background()); err == nil {
 		t.Fatal("a second runner launched the same attempt")
 	}
 }

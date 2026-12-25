@@ -8,6 +8,7 @@ import (
 
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/paths"
+	"takt.now/takt/internal/program"
 )
 
 // Whether a job fits a machine is decided in one place: refuseStatic for
@@ -328,6 +329,9 @@ func refuseStatic(m model.Machine, j model.Job, n model.Needs, now time.Time) Re
 	if triedRecently(j, m, now) {
 		return Refusal{State: "already tried after infra failure"}
 	}
+	if name := m.LacksProgram(j, VMKind(m, j) == "", now); name != "" {
+		return Refusal{State: "has no " + name}
+	}
 	if r := refuseFeatures(m, j, n); r != (Refusal{}) {
 		return r
 	}
@@ -441,6 +445,9 @@ func refuseFeatures(m model.Machine, j model.Job, n model.Needs) Refusal {
 		}
 		if j.Container != nil && !j.Here && imageFeatures[req] {
 			continue
+		}
+		if name, ok := program.ToolName(req); ok && VMKind(m, j) != "" {
+			return Refusal{State: "runs it in a VM, not where " + name + " is"}
 		}
 		if req == model.WindowsNative {
 			continue // a placement rule, not a feature (windowsPlacementRefusal)

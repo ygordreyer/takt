@@ -5,8 +5,13 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -131,5 +136,57 @@ func TestOneSeatIsHeldByOneRunAtATime(t *testing.T) {
 
 	if _, errOut, code := f.takt("run", "--detach", "--seat", "other", "--isolation", "native", "--", "true"); code == 0 || !strings.Contains(errOut, "no other seat") {
 		t.Errorf("a seat the fleet doesn't have: exit %d, %s", code, errOut)
+	}
+}
+
+// A machine crashes with a job that holds the seat, and starts again: once
+// its worker is back the seat frees itself.
+func TestASeatIsFreeAfterItsMachineRestarted(t *testing.T) {
+	f := newFleet(t, "m1", "m2")
+	f.must(f.takt("fleet", "set", "--seats", "unity=1"))
+	crashed := f.submit(f.beating("crashed", 60), "--seat", "unity=1", "--name", "crashed", "--rerun", "before-start")
+	f.until("it runs", 60*time.Second, func() bool { return f.ran("crashed") == 1 })
+	m := f.machines[f.job(crashed).Machine]
+	dir := filepath.Join(m.jobsDir(), crashed+"-r0")
+
+	// Everything on it ends at once, and nobody writes down how.
+	kill(m.cmd)
+	pids := []int{m.runnerPID(crashed, 0)}
+	for i := 0; i < len(pids); i++ {
+		out, _ := exec.Command("pgrep", "-P", strconv.Itoa(pids[i])).Output()
+		for _, l := range strings.Fields(string(out)) {
+			pid, _ := strconv.Atoi(l)
+			pids = append(pids, pid)
+		}
+	}
+	for _, pid := range pids {
+		if pid > 1 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+	next := f.submit("true", "--seat", "unity=1", "--name", "next")
+	if j := f.wait(crashed); j.State != model.StateInterrupted {
+		t.Errorf("it ended %s (%s)", j.State, j.Reason)
+	}
+	time.Sleep(3 * time.Second)
+	if out, _, _ := f.takt("fleet"); !strings.Contains(out, m.name+" isn't connected") || f.job(next).State != model.StateQueued {
+		t.Errorf("the seat is free with no proof: %s", out)
+	}
+
+	// The machine started anew since.
+	raw, err := os.ReadFile(filepath.Join(dir, "tree"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(string(raw), "\n")
+	if err := os.WriteFile(filepath.Join(dir, "tree"), []byte("boot the-one-before\n"+rest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.startWorker(m.name)
+	if j := f.wait(next); j.State != model.StateDone {
+		t.Errorf("next ended %s (%s)", j.State, j.Reason)
+	}
+	if n := f.ran("crashed"); n != 1 {
+		t.Errorf("the crashed job ran %d times", n)
 	}
 }

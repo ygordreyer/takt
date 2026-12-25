@@ -28,7 +28,7 @@ func defineRunFlags(fs *flag.FlagSet) *runOptions {
 	o.rerun = fs.String("rerun", "", "When Takt may run it again after its machine failed, slept or went away: always, before-start (only when nothing of it ran yet) or never. Without it, the fleet's default (takt fleet), which starts as always")
 	fs.Var(&o.labels, "label", "What it is, such as work or personal (repeatable). Only machines that accept every label get anything of it: its files, its history, its log")
 	fs.Var(&o.seats, "seat", "Hold this seat while anything of the job runs, as name or name=count (repeatable). Seats are things the fleet has a counted number of, such as a licence (takt fleet set --seats); the job waits until enough are free")
-	o.features = fs.String("feature", "", "What it needs, comma-separated: darwin, windows (windows-vm for a fresh Windows VM, windows-native for a Windows machine of the fleet), xcode, ios-simulator, browser, arm64, amd64, or a GPU capability (cuda, nvenc, vaapi, vulkan, opengl, rocm, metal). Never a machine")
+	o.features = fs.String("feature", "", "What it needs, comma-separated: darwin, windows (windows-vm for a fresh Windows VM, windows-native for a Windows machine of the fleet), xcode, ios-simulator, browser, arm64, amd64, or a GPU capability (cuda, nvenc, vaapi, vulkan, opengl, rocm, metal), or tool:NAME for a machine that has the program NAME, like tool:ffmpeg. Never a machine")
 	o.priority = fs.String("priority", "P1", "P0 landing, P1 checks (the default), P2 explore, P3 idle. A P2 or P3 job that waits 30 minutes moves up one class")
 	o.timeout = fs.Int("timeout", 3600, "Stop it after this many seconds (default 3600)")
 	o.here = fs.Bool("here", false, "Run on this machine, in your checkout as it is. Only for this machine's running services (a dev server, the local database, a browser against the local app) or attached devices. Uses the worker environment and a rebuilt PATH, plus this session's display and bus. Pass shell variables with --env")
@@ -189,12 +189,13 @@ func defineMachineSetFlags(fs *flag.FlagSet) *machineSetOptions {
 }
 
 type fleetSetOptions struct {
-	rerunDefault, seats *string
-	memory              memorySetOptions
+	rerunDefault, startLimit, seats *string
+	memory                          memorySetOptions
 }
 
 func defineFleetSetFlags(fs *flag.FlagSet) *fleetSetOptions {
 	return &fleetSetOptions{
+		startLimit:   fs.String("start-limit", "", "How long a job's command may take to start once its files are on the machine (30s). Past it the job goes to another machine that can take it. off lets it wait there"),
 		rerunDefault: fs.String("rerun-default", "", "The rerun policy of jobs that set none: always, before-start or never. An empty value goes back to always. Jobs already submitted keep theirs"),
 		seats:        fs.String("seats", "", "Every seat the fleet has, as name=count separated by commas. This replaces the list; an empty value has none"),
 		memory:       defineMemorySetFlags(fs),
@@ -255,7 +256,7 @@ var commands = []*command{
 		name: "run", group: "Jobs", passthrough: true,
 		summary: "Run a command as a job and wait for it",
 		about:   "Run a command as a Takt job and wait for it.",
-		details: "Takt ships your Git working tree, including uncommitted changes. Portable jobs use the project image or an offline Linux MXC sandbox. macOS and Windows jobs use MXC or a VM. Local execution requires --here. The log streams here. When the job ends, takt run prints what it used and exits with the command's exit code. When the job waits on something only a person can change, such as a machine with Run jobs here off, and nothing prints to a terminal, it stops waiting after 30 seconds: it says why and exits 75, and the job stays queued." +
+		details: "Takt ships your Git working tree, including uncommitted changes. Portable jobs use the project image or an offline Linux MXC sandbox. macOS and Windows jobs use MXC or a VM. Local execution requires --here. The log streams here. When the job ends, takt run prints what it used and exits with the command's exit code. When the job waits on something only a person can change, such as a machine with Run jobs here off, and nothing prints to a terminal, it stops waiting after 30 seconds: it says why and exits 75, and the job stays queued. A job with --rerun before-start or never is taken out of the queue instead, so exit 75 means it never started and never will; if Takt can't confirm that, it exits 76. For such a job Ctrl+C and SIGTERM say whether it had started." +
 			"\n\nThe job's ID comes first, on stderr: \"takt: job ID queued\". takt wait ID waits for it from anywhere. With --detach, takt run prints \"ID STATE\" on stdout and returns at once." +
 			"\n\nA single word that names a job in the project's takt.yml runs that job. Anything else runs as a command." +
 			"\n\nIf the session that ran takt run goes away, Takt cancels its job. A --detach job keeps running on its own." +
@@ -487,7 +488,7 @@ var commands = []*command{
 		usage:    []string{"takt fleet set OPTION VALUE..."},
 		flags:    func(fs *flag.FlagSet) { defineFleetSetFlags(fs) },
 		options: []optionGroup{
-			{"Jobs", []string{"rerun-default POLICY", "seats LIST"}},
+			{"Jobs", []string{"rerun-default POLICY", "start-limit TIME", "seats LIST"}},
 			{"Memory", []string{"memory-policy POLICY", "unknown-mem SIZE", "light-mem SIZE", "heavy-mem SIZE", "native-limit SIZE", "light-families LIST", "heavy-families LIST"}},
 		},
 	},

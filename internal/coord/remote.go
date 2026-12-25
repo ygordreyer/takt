@@ -72,6 +72,33 @@ func (r remote) StartDetachedJob(ctx context.Context, req worker.ExecRequest) er
 	return r.hub.Call(ctx, r.name, r.job.call("start"), bytes.NewReader(body), nil, nil)
 }
 
+// StartAsking is StartDetachedJob for a start whose command waits for
+// Permit.
+func (r remote) StartAsking(ctx context.Context, req worker.ExecRequest) error {
+	body, _ := json.Marshal(req)
+	return r.hub.Call(ctx, r.name, r.job.call("start-asking"), bytes.NewReader(body), nil, nil)
+}
+
+// StartPhase says how far an attempt's start is, once it left seen or
+// after a while.
+func (r remote) StartPhase(ctx context.Context, jobID string, attempt int, seen string) (string, error) {
+	var res worker.StartPhase
+	err := r.hub.Call(ctx, r.name, []string{"start-state", jobID, strconv.Itoa(attempt), seen}, nil, nil, &res)
+	return res.Phase, err
+}
+
+// Permit lets an attempt's command start.
+func (r remote) Permit(ctx context.Context, jobID string, attempt int) error {
+	return r.hub.Call(ctx, r.name, []string{"permit", jobID, strconv.Itoa(attempt)}, nil, nil, nil)
+}
+
+// Tools says which of the programs names a job on the machine would find.
+func (r remote) Tools(ctx context.Context, names []string) (map[string]bool, error) {
+	var found map[string]bool
+	err := r.hub.Call(ctx, r.name, append([]string{"tools"}, names...), nil, nil, &found)
+	return found, err
+}
+
 // AttachJob streams an attempt's log from offset to out until it ends, and
 // returns its result.
 func (r remote) AttachJob(ctx context.Context, jobID string, attempt int, offset int64, out io.Writer) worker.ExecResult {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/program"
 	"takt.now/takt/internal/sched"
 )
 
@@ -549,6 +550,13 @@ func RefuseImpossible(machines []model.Machine, j model.Job) string {
 	// Name the first need nothing has on its own; else it is the mix.
 	why := ""
 	for _, f := range asked {
+		if _, tool := program.ToolName(f); tool {
+			if len(machinesWith(machines, f)) == 0 {
+				why = neverWhy(f)
+				break
+			}
+			continue // where it is, some other need isn't
+		}
 		if one := fleetCapability(machines, probeJob([]string{f})); len(one.Available)+len(one.Possible) == 0 {
 			why = neverWhy(f)
 			break
@@ -644,7 +652,7 @@ func neverWhy(f string) string {
 			return ff.never
 		}
 	}
-	return "no machine has " + f
+	return "no machine has " + strings.TrimPrefix(f, program.ToolFeature)
 }
 
 // settingWait names the setup or settings that would let a job run.

@@ -2715,7 +2715,7 @@ function renderJobRow(f) {
       // Its machine went offline: it holds nothing there, and says when it
       // goes back to the queue.
       : f.j.wait_reason ? `<span class="jrow-why" title="${esc(f.j.wait_reason)}">${esc(f.j.wait_reason)}</span>`
-      : runSizeHTML(f)) + stallHTML + `<span class="elapsed">${fmtDur(f.elapsed)}</span>`,
+      : (f.j.starting ? `<span class="jrow-why" title="its command hasn't started yet">starting</span>` : '') + runSizeHTML(f)) + stallHTML + `<span class="elapsed">${fmtDur(f.elapsed)}</span>`,
   });
 }
 

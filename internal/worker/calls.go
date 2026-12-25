@@ -29,6 +29,18 @@ func Handler(name string) http.Handler {
 // link. They run in the worker's own process; a job's runner is the one
 // thing started apart, so the job outlives a worker restart.
 func Calls(name string) map[string]link.Command {
+	start := func(in io.Reader, asks bool) error {
+		var req ExecRequest
+		if err := json.NewDecoder(in).Decode(&req); err != nil {
+			return fmt.Errorf("the request: %w", err)
+		}
+		req.AsksToStart = asks
+		// A Mac woken by network packet can stay in a dark wake, which
+		// macOS ends by sleeping mid-job; starting a job makes it a full wake.
+		_ = stayAwake()
+		forgetGPUPeak(sanitizeUnit(req.JobID))
+		return StartDetached(req)
+	}
 	calls := map[string]link.Command{
 		// probe [fresh]: the machine as it is now; fresh reads its power
 		// settings again instead of reusing a recent reading.
@@ -37,15 +49,39 @@ func Calls(name string) map[string]link.Command {
 		},
 		// start: run the ExecRequest on stdin, detached from the worker.
 		"start": func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
-			var req ExecRequest
-			if err := json.NewDecoder(in).Decode(&req); err != nil {
-				return nil, fmt.Errorf("the request: %w", err)
+			return nil, start(in, false)
+		},
+		// start-asking: the same, but its command waits for permit. A call
+		// of its own, so a worker that can't wait never gets such a start.
+		"start-asking": func(_ context.Context, _ []string, in io.Reader, _ io.Writer) (any, error) {
+			return nil, start(in, true)
+		},
+		// start-state <job> <attempt> <phase>: how far the attempt's start is,
+		// answered once it is no longer at phase, or after a while.
+		"start-state": func(ctx context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+			if len(args) != 3 {
+				return nil, errArgs
 			}
-			// A Mac woken by network packet can stay in a dark wake, which
-			// macOS ends by sleeping mid-job; starting a job makes it a full wake.
-			_ = stayAwake()
-			forgetGPUPeak(sanitizeUnit(req.JobID))
-			return nil, StartDetached(req)
+			attempt, err := strconv.Atoi(args[1])
+			if err != nil {
+				return nil, errArgs
+			}
+			return startPhase(ctx, args[0], attempt, args[2]), nil
+		},
+		// permit <job> <attempt>: the attempt's command may start.
+		"permit": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+			if len(args) != 2 {
+				return nil, errArgs
+			}
+			attempt, err := strconv.Atoi(args[1])
+			if err != nil {
+				return nil, errArgs
+			}
+			return nil, permitStart(args[0], attempt)
+		},
+		// tools <name>...: which of these programs a job here would find.
+		"tools": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+			return askTools(args), nil
 		},
 		// attach <job> <attempt> <offset>: stream the attempt's log from
 		// offset until it ends, and answer its result.

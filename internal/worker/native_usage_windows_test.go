@@ -20,7 +20,7 @@ func TestNativeWindowsJobObjectReportsMemory(t *testing.T) {
 	dir := t.TempDir()
 	done := make(chan ExecResult, 1)
 	go func() {
-		done <- runCapped(ctx, nil, name, "ping -n 15 127.0.0.1 >nul", dir, nil, memBounds{}, false, io.Discard)
+		done <- runCapped(ctx, nil, name, "ping -n 15 127.0.0.1 >nul", dir, nil, memBounds{}, false, nil, io.Discard)
 	}()
 	defer func() {
 		cancel()

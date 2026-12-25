@@ -85,15 +85,17 @@ func SocketPath(stateDir string) string {
 
 type Coordinator struct {
 	capabilityLog     io.Writer
-	membershipMu      sync.Mutex                                       // serialize worker replacement with removal
-	upgrading         sync.Map                                         // worker name -> deadline for a package install across a restart
-	seatAsk           map[string]seatQuestion                          // attempt key -> when its machine is asked again (seats.go)
-	goneFn            func(model.SeatGrant) (worker.GoneResult, error) // test hook for the gone call
-	labelSends        sync.Map                                         // machine name -> *sync.Mutex: one accept list send at a time
-	capabilitiesSends sync.Map                                         // machine name -> *sync.Mutex: one settings send at a time
-	interactiveSends  sync.Map                                         // machine name -> *sync.Mutex: one Interactive update at a time
-	shipTurns         sync.Map                                         // repo ID and machine name -> chan struct{}: one bundle to a machine at a time
-	win               *winLeases                                       // the Windows image's build lease (windows.go)
+	membershipMu      sync.Mutex                                             // serialize worker replacement with removal
+	upgrading         sync.Map                                               // worker name -> deadline for a package install across a restart
+	seatAsk           map[string]seatQuestion                                // attempt key -> when its machine is asked again (seats.go)
+	goneFn            func(model.SeatGrant) (worker.GoneResult, error)       // test hook for the gone call
+	toolsAsked        map[string]time.Time                                   // machine -> when it was asked about programs (tools.go)
+	toolsFn           func(model.Machine, []string) (map[string]bool, error) // test hook for the tools call
+	labelSends        sync.Map                                               // machine name -> *sync.Mutex: one accept list send at a time
+	capabilitiesSends sync.Map                                               // machine name -> *sync.Mutex: one settings send at a time
+	interactiveSends  sync.Map                                               // machine name -> *sync.Mutex: one Interactive update at a time
+	shipTurns         sync.Map                                               // repo ID and machine name -> chan struct{}: one bundle to a machine at a time
+	win               *winLeases                                             // the Windows image's build lease (windows.go)
 	winOnce           sync.Once
 	stateDir          string
 	memPolicyMu       sync.Mutex
@@ -176,6 +178,7 @@ func New(cfg Config) (*Coordinator, error) {
 		logsDir:         logsDir,
 		store:           st,
 		seatAsk:         map[string]seatQuestion{},
+		toolsAsked:      map[string]time.Time{},
 		cancels:         map[string]context.CancelFunc{},
 		runDone:         map[string]chan struct{}{},
 		requeueing:      map[string]string{},
@@ -766,6 +769,9 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	if err := c.checkSeats(j); err != nil {
 		return j, err
 	}
+	if err := checkTools(j); err != nil {
+		return j, err
+	}
 	if err := placeByNeeds(&j, c.selfName()); err != nil {
 		return j, err
 	}
@@ -788,6 +794,7 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 		return j, err
 	}
 	// A job nothing can ever run is refused, not queued forever.
+	machines = c.askForSubmit(machines, j)
 	probe := j
 	if localOnly && !j.Here {
 		// The candidate list already enforces the pin. Check the actual
@@ -795,6 +802,7 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 		probe.Needs.Features = askedFeatures(j.Needs.Features)
 	}
 	if why := RefuseImpossible(machines, probe); why != "" {
+		why += unanswered(machines, j)
 		if localOnly {
 			return j, fmt.Errorf("%s isn't trusted, so only that machine can run this job: %s", j.Submitter, why)
 		}
@@ -871,6 +879,9 @@ const (
 	// ReasonInterrupted: someone pressed Ctrl+C in its takt run, which
 	// said so before it ended.
 	ReasonInterrupted = "you stopped it (Ctrl+C)"
+	// ReasonWithdrawn: its takt run stopped waiting, and it may run only
+	// once, so it was taken out of the queue for its caller to run.
+	ReasonWithdrawn = "its takt run stopped waiting before it started"
 	// ReasonRunEnded: its takt run ended (closed, killed) before the job
 	// did, and nobody else waits for it.
 	ReasonRunEnded = "its takt run ended"
@@ -956,11 +967,16 @@ func (c *Coordinator) scheduleTick() {
 	for _, j := range realQueued {
 		_, kept := c.sealedSecrets[j.ID]
 		if why := unsealedWhy(machines, j, kept); why != "" {
-			c.failUnplaceableLocked(j, why)
+			c.failUnplaceableLocked(j, why, 1)
+			continue
+		}
+		if why := programNowhere(machines, j, history, time.Now()); why != "" {
+			c.failUnplaceableLocked(j, why, model.ExitNoProgram)
 			continue
 		}
 		placeable = append(placeable, j)
 	}
+	c.askToolsForLocked(machines, placeable)
 	realQueued, seatless := c.waitForSeatsLocked(placeable)
 	promise(memory, realQueued, history)
 
@@ -1017,6 +1033,7 @@ func (c *Coordinator) scheduleTick() {
 			j.HoldMemMB = act.HoldMemMB
 			j.MemLimitMB = sched.NativeLimitMB(machineByName[act.Machine], j, act.HoldMemMB, memory.NativeLimitMB)
 			j.State = model.StateRunning
+			j.Starting, j.Permit = !j.Here, nil
 			if j.LinkWait != "" {
 				// Its machine is back (or another took it): no longer waiting.
 				j.LinkWait, j.Reason = "", ""
@@ -1326,7 +1343,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 	if !c.grantLaunch(&j, m, m.Name, false) {
 		return
 	}
-	if err := c.remoteForJob(m, j).StartDetachedJob(ctx, req); err != nil {
+	if err := c.sendStart(ctx, &j, m, m.Name, req); err != nil {
 		if ctx.Err() != nil {
 			c.stopIfOver(j, m) // the request may have reached the worker
 		}
@@ -1494,6 +1511,10 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		c.mu.Unlock()
 	}()
 
+	if j.Permit != nil {
+		go c.watchStart(ctx, j, m)
+	}
+
 	logFile, err := os.OpenFile(j.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		if !c.isStopping() {
@@ -1563,6 +1584,14 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 		// went wrong (its runner lost too): a cap hit, never an infra failure.
 		res.InfraError, res.ExitCode = "", 137
 		res.FailReason = fmt.Sprintf("killed: memory cap %s reached", worker.FormatMemCap(capMem))
+	}
+	if res.MissingProgram != "" {
+		c.programMissing(cur, m, res, logFile)
+		return
+	}
+	if res.NoRoom != nil && (worker.IsLaunchVoid(res.InfraError) || !cur.RunsOnce() && !cur.Here) {
+		c.noRoom(cur, m, res, logFile)
+		return
 	}
 	if res.InfraError != "" {
 		c.handleInfraFailure(cur, m, res.InfraError, res.PeakMemMB)
@@ -1698,13 +1727,12 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 	}
 	// A run-once job proven not to have started goes back to the queue: the
 	// coordinator took its attempt back, or stopped before sending it.
-	unstarted := worker.IsLaunchVoid(reason)
+	unstarted, attempt := worker.IsLaunchVoid(reason), j.Attempt()
 	if j.RunsOnce() && reason == worker.RunnerGone && j.Retries < 1 {
 		unstarted = true
 		j.Retries++
 	}
 	if unstarted || strings.HasPrefix(reason, worker.MovedRequeue) {
-		attempt := j.Attempt()
 		backToQueue(&j) // a new attempt, with no failure or retry counted
 		j.Reason = reason
 		if c.saveRun(j, attempt) {
@@ -1731,22 +1759,7 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 		j.TriedMachines = append(j.TriedMachines, m.Name)
 		j.TriedAt = now
 		// Only requeue for retry elsewhere if another online machine can statically fit this job.
-		hasAlternative := false
-		if machines, merr := c.store.ListMachines(); merr == nil {
-			n := sched.EffectiveNeeds(j, nil)
-			c.mu.Lock()
-			probe := []model.Job{j} // only where a box of its secrets is
-			c.sealedForLocked(probe)
-			c.mu.Unlock()
-			for _, cand := range machines {
-				if sched.MachineFitsStatic(cand, probe[0], n, now) {
-					hasAlternative = true
-					break
-				}
-			}
-		}
-		if hasAlternative {
-			attempt := j.Attempt()
+		if c.fitsSomewhere(j, now) {
 			j.Retries++
 			j.State = model.StateQueued
 			j.Machine, j.VM, j.PlaceNote = "", "", ""
@@ -1781,6 +1794,7 @@ func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitC
 		return
 	}
 	j.State = state
+	j.Starting = false
 	j.ExitCode = exitCode
 	j.PeakMemMB = peakMemMB
 	j.AvgCPUCores = avgCores
@@ -1864,6 +1878,23 @@ func (c *Coordinator) cancelLocked(jobID, reason, wasteCause string) error {
 	if j.State.Terminal() {
 		return nil
 	}
+	return c.cancelJobLocked(j, reason, wasteCause)
+}
+
+func (c *Coordinator) cancelJobLocked(j model.Job, reason, wasteCause string) error {
+	jobID := j.ID
+	j.State = model.StateCancelled
+	j.Starting = false
+	j.Reason = reason
+	j.WasteCause = wasteCause
+	j.EndedAt = time.Now()
+	if j.Withdrawn {
+		if err := c.store.SaveJobDurably(j); err != nil { // before anyone is told
+			return err
+		}
+	} else {
+		_ = c.store.SaveJob(j)
+	}
 	if cancel, ok := c.cancels[jobID]; ok {
 		cancel()
 		delete(c.cancels, jobID)
@@ -1874,11 +1905,6 @@ func (c *Coordinator) cancelLocked(jobID, reason, wasteCause string) error {
 			go c.stopOnWorker(m, jobID)
 		}
 	}
-	j.State = model.StateCancelled
-	j.Reason = reason
-	j.WasteCause = wasteCause
-	j.EndedAt = time.Now()
-	_ = c.store.SaveJob(j)
 	if wasteCause == "infra" {
 		c.endAttachedLocked(j) // out of time: the run would end theirs too
 	} else {
@@ -2529,6 +2555,17 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			return
 		}
 		writeJSON(w, map[string]string{"status": "cancelled"}, c.Cancel(r.PathValue("id"), reason))
+	}))
+	mux.HandleFunc("POST /jobs/{id}/withdraw", withVersion(func(w http.ResponseWriter, r *http.Request) {
+		if forbidden(w, c.refuseOthersJob(clientMachine(r), r.PathValue("id"), "cancel")) {
+			return
+		}
+		reason, stop := ReasonWithdrawn, r.URL.Query().Get("stop") != ""
+		if stop {
+			reason = ReasonInterrupted
+		}
+		res, err := c.Withdraw(r.PathValue("id"), reason, stop)
+		writeJSON(w, res, err)
 	}))
 	mux.HandleFunc("POST /groups/{id}/cancel", withVersion(func(w http.ResponseWriter, r *http.Request) {
 		jobs, _ := c.store.ListGroupJobs(r.PathValue("id"))

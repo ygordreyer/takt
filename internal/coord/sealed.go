@@ -120,12 +120,13 @@ func unsealedWhy(machines []model.Machine, j model.Job, kept bool) string {
 	return sched.UnsealedFor(joinAnd(could))
 }
 
-// failUnplaceableLocked ends queued job j, which no machine holding its
-// secrets can ever run, saying why in its log and its reason.
-func (c *Coordinator) failUnplaceableLocked(j model.Job, why string) {
+// failUnplaceableLocked ends queued job j, which no machine can ever run
+// (none holds its secrets, or has its program), saying why in its log and
+// its reason.
+func (c *Coordinator) failUnplaceableLocked(j model.Job, why string, exit int) {
 	j.SealedFor = nil
 	j.State = model.StateFailed
-	j.ExitCode = 1
+	j.ExitCode = exit
 	j.Reason = why
 	j.EndedAt = time.Now()
 	if j.LogPath != "" {

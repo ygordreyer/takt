@@ -93,6 +93,8 @@ type Coordinator struct {
 	win               *winLeases // the Windows image's build lease (windows.go)
 	winOnce           sync.Once
 	stateDir          string
+	memPolicyMu       sync.Mutex
+	memPolicy         MemorySettings // as last read (memsettings.go)
 	// alwaysKeepArtifacts: artifacts always wait for their client, as on a
 	// system install (artifacts.go; tests set it).
 	alwaysKeepArtifacts bool
@@ -322,6 +324,9 @@ func memCapOrigin(j model.Job, capMem int, history map[string]model.HistoryStats
 
 // jobCapMem is the memory cap a running job was started with.
 func jobCapMem(j model.Job) int {
+	if j.MemLimitMB > 0 {
+		return j.MemLimitMB
+	}
 	if capMem := max(j.Needs.MemMB, j.ReservedMemMB); capMem > 0 {
 		return capMem
 	}
@@ -710,7 +715,9 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	if j.Kind == "" {
 		j.Kind = normalizeKind(j.Command)
 	}
+	named := j.Kind != "" && j.Kind != normalizeKind(j.Command)
 	j.Family = jobFamily(j)
+	c.nameHeld(&j, named)
 	if j.NoImage || !j.Here && j.SnapshotRef == "" && j.WorkDir != "" {
 		return j, errors.New("missing project snapshot. Update the submitting client and retry from a Git project, or request --here for a local dependency")
 	}
@@ -854,6 +861,7 @@ func (c *Coordinator) scheduleTick() {
 	queued, _ := c.store.ListJobsByStates(model.StateQueued)
 	history, _ := c.store.LoadHistoryStats()
 	warm, _ := c.store.WarmImages()
+	memory := c.memoryPolicy()
 
 	// Enforce timeouts from original StartedAt and drop running non-detached orphans across restarts.
 	var activeRunning []model.Job
@@ -869,6 +877,7 @@ func (c *Coordinator) scheduleTick() {
 		activeRunning = append(activeRunning, r)
 	}
 	running = activeRunning
+	c.keepPromisesLocked(memory, machines, running, history)
 
 	// Filter out attached duplicates and orphaned queued jobs whose submitter died.
 	var realQueued []model.Job
@@ -919,6 +928,7 @@ func (c *Coordinator) scheduleTick() {
 		placeable = append(placeable, j)
 	}
 	realQueued = placeable
+	promise(memory, realQueued, history)
 
 	now := time.Now()
 	actions := sched.Plan(sched.Snapshot{
@@ -929,6 +939,7 @@ func (c *Coordinator) scheduleTick() {
 		History:    history,
 		WakeGaveUp: c.wakeGaveUpLocked(now),
 		WarmImages: warm,
+		SlotMemMB:  memory.slotMemMB(),
 	})
 
 	machineByName := map[string]model.Machine{}
@@ -966,6 +977,8 @@ func (c *Coordinator) scheduleTick() {
 				j.ClampNote = act.ClampNote
 				fmt.Fprintf(os.Stderr, "takt: job %s clamped on %s: %s\n", j.ID, act.Machine, act.ClampNote)
 			}
+			j.HoldMemMB = act.HoldMemMB
+			j.MemLimitMB = sched.NativeLimitMB(machineByName[act.Machine], j, act.HoldMemMB, memory.NativeLimitMB)
 			j.State = model.StateRunning
 			if j.LinkWait != "" {
 				// Its machine is back (or another took it): no longer waiting.
@@ -1205,6 +1218,10 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		CanaryVersion: j.Canary,
 		Owner:         c.id,
 		Interactive:   m.InteractiveMode(),
+	}
+	if j.MemLimitMB > capMem {
+		req.MemLimitMB, req.MemKeepMB = j.MemLimitMB, sched.KeepFreeMB(m)
+		capMem = j.MemLimitMB
 	}
 	if j.RepoID != "" {
 		req.RemoteGitURL = filepath.Join(c.stateDir, "repos", j.RepoID+".git")
@@ -1545,6 +1562,11 @@ func (c *Coordinator) handleMemoryCapOOM(j model.Job, m model.Machine, capMemMB,
 	now := time.Now()
 	dur := now.Sub(j.StartedAt).Seconds()
 	observed := peakMemMB
+	if j.MemLimitMB > 0 && peakMemMB > 0 {
+		// Stopped for the machine's sake, short of its own limit: what it
+		// used is what it needed more than.
+		capMemMB = min(capMemMB, peakMemMB)
+	}
 	if capMemMB > observed {
 		observed = capMemMB
 	}
@@ -1571,6 +1593,7 @@ func (c *Coordinator) handleMemoryCapOOM(j model.Job, m model.Machine, capMemMB,
 		j.Retries++
 		j.Needs.MemMB = bumped
 		j.MemClampMB, j.ClampNote = 0, "" // judged again against the bigger ask
+		j.HoldMemMB, j.MemLimitMB = 0, 0
 		j.State = model.StateQueued
 		j.Machine, j.VM, j.PlaceNote = "", "", ""
 		j.PeakMemMB = observed
@@ -1890,6 +1913,7 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 	c.mu.Unlock()
 
 	now := time.Now()
+	promise(c.memoryPolicy(), queued, history)
 	usageByMachine := sched.UsageOf(machines, running, history, now)
 	ms := make([]model.MachineStatus, 0, len(machines))
 	for _, m := range machines {
@@ -2079,6 +2103,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		}
 	}
 
+	c.addFleetRoutes(mux, withVersion, admin)
 	mux.HandleFunc("GET /status", withVersion(func(w http.ResponseWriter, r *http.Request) {
 		st, err := c.Status()
 		st.Admin = !c.submitOff(clientMachine(r))

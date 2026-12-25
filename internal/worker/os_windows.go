@@ -69,6 +69,17 @@ func probeMemory() (totalMB, availMB int, psi float64) {
 	return totalMB, availMB, 0
 }
 
+// probeCommit is what Windows can still commit, in MB: AvailPageFile is what
+// is left of the commit limit (memory and page file), despite its name.
+func probeCommit() int {
+	var st memoryStatusEx
+	st.Length = uint32(unsafe.Sizeof(st))
+	if r, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&st))); r == 0 {
+		return 0
+	}
+	return int(st.AvailPageFile >> 20)
+}
+
 func probeFeatures() []string {
 	feats := []string{runtime.GOOS, runtime.GOARCH}
 	if gitship.FindGit() {
@@ -109,7 +120,7 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) ExecResult {
 		defer cancel()
 	}
 	// Takt sends no prepare command for --here.
-	res := runCapped(ctx, jobObjectName(req.JobID, req.Attempt), winCommandLine(req.Command), req.WorkDir, req.Env, req.MemMB, req.Interactive, out)
+	res := runCapped(ctx, jobObjectName(req.JobID, req.Attempt), winCommandLine(req.Command), req.WorkDir, req.Env, memBoundsOf(req), req.Interactive, out)
 	if ctx.Err() == context.DeadlineExceeded {
 		res.ExitCode, res.InfraError = 124, "timeout"
 	}

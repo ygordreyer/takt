@@ -183,6 +183,12 @@ func defineMachineSetFlags(fs *flag.FlagSet) *machineSetOptions {
 	return o
 }
 
+type fleetSetOptions struct{ memory memorySetOptions }
+
+func defineFleetSetFlags(fs *flag.FlagSet) *fleetSetOptions {
+	return &fleetSetOptions{memory: defineMemorySetFlags(fs)}
+}
+
 type machineDrainOptions struct{ remove, cancel *bool }
 
 func defineMachineDrainFlags(fs *flag.FlagSet) *machineDrainOptions {
@@ -438,6 +444,26 @@ var commands = []*command{
 		usage:   []string{"sudo takt machine setup-interactive [--user USER]"},
 		flags:   defineSetupInteractiveFlags,
 		options: []optionGroup{{"Who", []string{"user USER"}}},
+	},
+	{
+		name: "fleet", group: "Machines",
+		summary: "Show or change the settings of the whole fleet",
+		about:   "Show the settings that hold for the whole fleet.",
+		usage:   []string{"takt fleet [--json]", "takt fleet set OPTION VALUE..."},
+		flags:   func(fs *flag.FlagSet) { defineJSONFlag(fs) },
+		options: []optionGroup{{"Output", []string{"json"}}},
+	},
+	{
+		name: "fleet set", group: "Machines",
+		summary:  "Change the settings of the whole fleet",
+		about:    "Change the settings that hold for the whole fleet.",
+		details:  "Only a trusted machine can change them. An empty value goes back to Takt's own.",
+		examples: []string{"takt fleet set --memory-policy held", "takt fleet set --unknown-mem 16G --light-families 'terraform,npm run lint'"},
+		usage:    []string{"takt fleet set OPTION VALUE..."},
+		flags:    func(fs *flag.FlagSet) { defineFleetSetFlags(fs) },
+		options: []optionGroup{
+			{"Memory", []string{"memory-policy POLICY", "unknown-mem SIZE", "light-mem SIZE", "heavy-mem SIZE", "native-limit SIZE", "light-families LIST", "heavy-families LIST"}},
+		},
 	},
 	{
 		name: "sleep", group: "Machines",

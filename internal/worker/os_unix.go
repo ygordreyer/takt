@@ -321,6 +321,8 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 	limitMB := req.MemMB
 	if scoped {
 		limitMB = jobMemLimitMB(req.MemMB, false)
+	} else if req.MemLimitMB > 0 {
+		limitMB = req.MemLimitMB
 	}
 	out = shareWriter(out) // the OOM watch writes to it too
 	if req.TimeoutSec > 0 {
@@ -481,7 +483,7 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 	// processes' memory itself (treecap.go).
 	var tree *treeCap
 	if !scoped {
-		tree = watchTreeCap(cmd.Process.Pid, req.MemMB, out)
+		tree = watchTreeCap(cmd.Process.Pid, limitMB, out, growthOf(req))
 	}
 	doneWatch := make(chan struct{})
 	var watchWG sync.WaitGroup
@@ -572,6 +574,14 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		res.PeakMemMB = max(res.PeakMemMB, used)
 		res.FailReason = capReason(limitMB, "the job and its containers used "+formatMemCap(used))
 		return res
+	}
+	if used := tree.stoppedFor(); used > 0 && ctx.Err() == nil {
+		return noRoomResult(res, used)
+	}
+	if req.MemLimitMB > 0 && res.PeakMemMB == 0 {
+		// Over before its first sample: the system's own count, so the next
+		// run of a short command isn't sized as an unknown one again.
+		res.PeakMemMB = maxRSSMB(cmd.ProcessState)
 	}
 	if err == nil {
 		return res

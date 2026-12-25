@@ -213,6 +213,14 @@ type Machine struct {
 	Load1          float64 `json:"load_1"`
 	MemTotalMB     int     `json:"mem_total_mb"`
 	MemAvailMB     int     `json:"mem_avail_mb"`
+	// CommitAvailMB is what Windows can still commit (memory and page
+	// file), which may run out before its memory does. 0: not said.
+	CommitAvailMB int `json:"commit_avail_mb,omitempty"`
+	// MemUnusedMB is, on macOS, what neither programs, the system nor the
+	// compressor hold. MemAvailMB there counts what programs hold as
+	// available too, since macOS could compress it, so it doesn't fall as
+	// jobs grow. 0: not said.
+	MemUnusedMB int `json:"mem_unused_mb,omitempty"`
 	// MemPSI is Linux's memory pressure (PSI some avg10) outside Takt's
 	// jobs: what admission goes by. A job stalled at its own cap counts
 	// toward the host's figure too, but leaves the machine's memory free
@@ -993,17 +1001,22 @@ type Job struct {
 	// ContainersCounted says the containers it started ran in a slice of
 	// its own (a --here job on Linux), so their memory and cores are in
 	// what it used: its run sizes it, and its result says so.
-	ContainersCounted bool    `json:"containers_counted,omitempty"`
-	ReservedMemMB     int     `json:"reserved_mem_mb,omitempty"`
-	ReservedCores     int     `json:"reserved_cores,omitempty"`
-	MemClampMB        int     `json:"mem_clamp_mb,omitempty"` // Memory it runs with because no eligible machine could give what it asked
-	ClampNote         string  `json:"clamp_note,omitempty"`
-	PlaceNote         string  `json:"place_note,omitempty"` // why it runs in a VM while a machine that needs none is in the fleet
-	AvgCPUCores       float64 `json:"avg_cpu_cores,omitempty"`
-	PeakCPUCores      float64 `json:"peak_cpu_cores,omitempty"`
-	ShipSec           float64 `json:"ship_sec,omitempty"`
-	PrepareSec        float64 `json:"prepare_sec,omitempty"`
-	CheckoutSec       float64 `json:"checkout_sec,omitempty"` // checking the snapshot out on its machine, where that is a step of its own (a Windows job)
+	ContainersCounted bool   `json:"containers_counted,omitempty"`
+	ReservedMemMB     int    `json:"reserved_mem_mb,omitempty"`
+	ReservedCores     int    `json:"reserved_cores,omitempty"`
+	MemClampMB        int    `json:"mem_clamp_mb,omitempty"` // Memory it runs with because no eligible machine could give what it asked
+	ClampNote         string `json:"clamp_note,omitempty"`
+	// HoldMemMB is the memory it is promised until it exits, under the held
+	// memory policy: use above it raises it, nothing lowers it. MemLimitMB
+	// is where it is stopped, when that isn't its size.
+	HoldMemMB    int     `json:"hold_mem_mb,omitempty"`
+	MemLimitMB   int     `json:"mem_limit_mb,omitempty"`
+	PlaceNote    string  `json:"place_note,omitempty"` // why it runs in a VM while a machine that needs none is in the fleet
+	AvgCPUCores  float64 `json:"avg_cpu_cores,omitempty"`
+	PeakCPUCores float64 `json:"peak_cpu_cores,omitempty"`
+	ShipSec      float64 `json:"ship_sec,omitempty"`
+	PrepareSec   float64 `json:"prepare_sec,omitempty"`
+	CheckoutSec  float64 `json:"checkout_sec,omitempty"` // checking the snapshot out on its machine, where that is a step of its own (a Windows job)
 	// SetupSec is how long building the project's Windows image took (or,
 	// while it builds, the most it may take): the job's timeout doesn't
 	// count it.

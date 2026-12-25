@@ -57,6 +57,9 @@ type Usage struct {
 	// ceiling. Their measurements apply when the other jobs are native too.
 	nativeJobs, nativeUseMB, nativeCountedMB, nativeCushionMB int
 	nativeMissing                                             bool
+	// useMB is what the jobs there hold now, and openMB what they may still
+	// take of what they were promised (held.go).
+	useMB, openMB int
 	// GPUCushionMB is the GPU memory the jobs that started within
 	// GPUYoungFor are expected to take and don't hold yet (see refuseGPU).
 	GPUCushionMB int
@@ -73,6 +76,7 @@ type Usage struct {
 func (u Usage) add(m model.Machine, j model.Job, n model.Needs, cores int) Usage {
 	c, s := countMem(m, j, n, 0, 0)
 	u = u.place(m, j, n, cores).count(m, j, c, s)
+	u.openMB += n.MemMB
 	if nativeMeasuredJob(m, j) {
 		u.nativeJobs++
 		u.nativeCountedMB += c
@@ -153,7 +157,7 @@ func typicalMemMB(n model.Needs) int {
 // Takt keeps room for one such surprise at a time, the biggest, not for
 // every job's: several jobs rarely have their worst run at once.
 func countMem(m model.Machine, j model.Job, n model.Needs, useMB int, age time.Duration) (counted, surprise int) {
-	if InWindowsVM(m, j) {
+	if InWindowsVM(m, j) || j.HoldMemMB > 0 {
 		return n.MemMB, 0
 	}
 	use := useMB + useMB*UseMarginPct/100
@@ -192,8 +196,13 @@ func UsageOf(machines []model.Machine, running []model.Job, history map[string]m
 			age = now.Sub(r.StartedAt)
 		}
 		use := m.JobsMemMB[r.ID]
+		if r.HoldMemMB > 0 {
+			n.MemMB = max(n.MemMB, use)
+		}
 		c, s := countMem(m, r, n, use, age)
 		u := used[r.Machine].place(m, r, n, n.Cores).count(m, r, c, s)
+		u.useMB += use
+		u.openMB += max(n.MemMB-use, 0)
 		if nativeMeasuredJob(m, r) {
 			u.nativeJobs++
 			u.nativeUseMB += use
@@ -499,6 +508,9 @@ func refuseNow(m model.Machine, u Usage, j model.Job, n model.Needs) Refusal {
 			state += ", and a job that just started there hasn't shown its load yet"
 		}
 		return Refusal{State: state, Busy: true}
+	}
+	if j.HoldMemMB > 0 {
+		return refuseHeld(m, u, j, n)
 	}
 	if m.MemMeasured {
 		// By measured room: what the running jobs count for, an ordinary

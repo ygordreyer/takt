@@ -167,6 +167,7 @@ func backToQueue(j *model.Job) {
 	}
 	j.MemClampMB, j.ClampNote = 0, ""
 	j.ReservedMemMB, j.ReservedCores = 0, 0
+	j.HoldMemMB, j.MemLimitMB = 0, 0
 }
 
 // stopAttemptOn stops a job's run on m for real (its scope, container or

@@ -48,6 +48,9 @@ func MemCeilingMB(m model.Machine, u Usage, j model.Job) int {
 // needs unchanged and "" when something can fit them (or nothing is online to
 // judge by, or the best ceiling is too small to be worth running in).
 func ClampNeeds(machines []model.Machine, used map[string]Usage, j model.Job, n model.Needs, now time.Time) (model.Needs, string) {
+	if j.HoldMemMB > 0 {
+		return clampHeld(machines, used, j, n, now)
+	}
 	probe := n
 	probe.MemMB = 0
 	probe.Cores = 1

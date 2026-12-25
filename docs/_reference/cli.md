@@ -36,6 +36,7 @@ Machines:
   approve       Let a machine that asked join, or list those asking
   deny          Turn away a machine that asked to join
   machine       Change a machine: jobs, drain, auto-sleep, Interactive, VMs
+  fleet         Show or change the settings of the whole fleet
   sleep         Put a machine to sleep now
   wake          Wake a machine now
   remove        Remove a machine from the fleet
@@ -565,6 +566,67 @@ Usage:
 Who:
   --user USER         The user Takt's worker runs as (default: the user who
                       ran sudo)
+
+Global options:
+  -h, --help          Print this help
+  -v, --verbose       Say more, the coordinator's own error details included
+```
+
+### takt fleet
+
+Show the settings that hold for the whole fleet.
+
+```text
+Usage:
+  takt fleet [--json]
+  takt fleet set OPTION VALUE...
+
+Commands:
+  takt fleet set  Change the settings of the whole fleet
+
+Output:
+  --json              Print JSON instead, which is stable to parse
+
+Global options:
+  -h, --help          Print this help
+  -v, --verbose       Say more, the coordinator's own error details included
+```
+
+### takt fleet set
+
+Change the settings that hold for the whole fleet.
+
+Only a trusted machine can change them. An empty value goes back to Takt's own.
+
+```text
+Examples:
+  takt fleet set --memory-policy held
+  takt fleet set --unknown-mem 16G --light-families 'terraform,npm run lint'
+
+Usage:
+  takt fleet set OPTION VALUE...
+
+Memory:
+  --memory-policy POLICY
+                      measured (Takt's own): running jobs count by what they
+                      use. held: each is promised its memory until it exits,
+                      so one that sits idle and then grows still has its
+                      room
+  --unknown-mem SIZE  Held: what a command nobody has seen run is promised
+                      (32G)
+  --light-mem SIZE    Held: the same for a light family, such as a linter or
+                      a test runner on a few files (4G)
+  --heavy-mem SIZE    Held: the same for a heavy family, such as a compiler
+                      or an image build (32G)
+  --native-limit SIZE
+                      Held: the least memory at which a native macOS or
+                      Windows job is stopped, however little it was promised
+                      (24G)
+  --light-families LIST
+                      Held: more programs that are light, comma-separated,
+                      such as 'terraform,npm run lint'
+  --heavy-families LIST
+                      Held: more programs that are heavy
 
 Global options:
   -h, --help          Print this help

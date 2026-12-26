@@ -80,7 +80,7 @@ The job's ID comes first, on stderr: "takt: job ID queued". takt wait ID waits f
 
 A single word that names a job in the project's takt.yml runs that job. Anything else runs as a command.
 
-If the session that ran takt run goes away, Takt cancels its job; from another computer that takes a minute, and with --rerun always (the default) a job that already runs finishes. A --detach job keeps running on its own.
+If the session that ran takt run goes away, Takt cancels its job; from another computer that takes a minute, and with --rerun always (the default) a job that already runs finishes. While that computer sleeps or is off the network its jobs go on, for 30 minutes unless takt fleet set --caller-lease says otherwise. A --detach job keeps running on its own.
 
 If no coordinator answers, the job runs in your checkout under its memory cap, and says so. A job for another machine or operating system stops with an error. A refusal always stops the job.
 
@@ -663,6 +663,12 @@ Jobs:
                       files are on the machine (30s). Past it the job goes
                       to another machine that can take it. off lets it wait
                       there
+  --caller-lease TIME
+                      How long a job goes on while the computer its takt run
+                      is on sleeps or is off the network (30m). An empty
+                      value goes back to that. A takt run that ended while
+                      its computer is there takes its job along after 60
+                      seconds
   --seats LIST        Every seat the fleet has, as name=count separated by
                       commas. This replaces the list; an empty value has
                       none
@@ -1312,7 +1318,7 @@ takt exits with:
        job that waits for a seat that a job it runs in holds, when it
        can't have it: it never runs. And a before-start or never job
        that was taken out of the queue because the coordinator heard
-       nothing from its takt run for a minute
+       nothing from its takt run for too long
   76   the job was interrupted: its machine failed, slept or was needed, and
        its rerun policy keeps Takt from running it again; or takt run
        stopped waiting and can't tell whether it started or still will

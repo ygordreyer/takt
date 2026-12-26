@@ -74,6 +74,8 @@ func runFleet(stateDir string, args []string) {
 			ch.RerunDefault = o.rerunDefault
 		case "start-limit":
 			ch.StartLimit = o.startLimit
+		case "caller-lease":
+			ch.CallerLease = o.callerLease
 		case "seats":
 			ch.Seats = o.seats
 		default:
@@ -103,7 +105,11 @@ func printFleet(s coord.FleetSettings) {
 	if limit == "" {
 		limit = coord.DefaultStartLimit.String() + " (Takt's own)"
 	}
-	fmt.Printf("%-15s %s\n%-15s %s\n%-15s %s\n", "rerun-default", rerun, "start-limit", limit, "seats", seats)
+	lease := s.CallerLease
+	if lease == "" {
+		lease = "30m (Takt's own)"
+	}
+	fmt.Printf("%-15s %s\n%-15s %s\n%-15s %s\n%-15s %s\n", "rerun-default", rerun, "start-limit", limit, "caller-lease", lease, "seats", seats)
 	printMemorySettings(s.MemorySettings)
 }
 

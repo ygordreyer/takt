@@ -70,10 +70,16 @@ const offlineWait = 4 * time.Second
 // enough for the machines to slow down their dialing.
 const offlineEnv = "E2E_OFFLINE_WAIT"
 
+// callerLeaseEnv is another coord.CallerLease.
+const callerLeaseEnv = "E2E_CALLER_LEASE"
+
 func runCoordinator(addr string) {
 	coord.LinkReattachWait = offlineWait
 	if d, err := time.ParseDuration(os.Getenv(offlineEnv)); err == nil {
 		coord.LinkReattachWait = d
+	}
+	if d, err := time.ParseDuration(os.Getenv(callerLeaseEnv)); err == nil {
+		coord.CallerLease = d
 	}
 	coord.LidStopWait = 3 * time.Second
 	coord.RequeueStopWait = 8 * time.Second

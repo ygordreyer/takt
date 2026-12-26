@@ -147,7 +147,7 @@ type Coordinator struct {
 	drainGen        int      // which drain draining belongs to, so an old one's timer lifts nothing newer
 	stopping        bool
 	startedAt       time.Time
-	aloneSince      map[string]time.Time // jobs nobody waits for, though someone should (callers.go)
+	alone           map[string]aloneJob // jobs nobody waits for, though someone should (callers.go)
 	reapInterval    time.Duration
 	reapFn          func(ctx context.Context, m model.Machine, keep []string, grace time.Duration) ([]string, error)
 	probing         map[string]bool                                                   // machines with a probe under way
@@ -893,9 +893,6 @@ const (
 	// ReasonRunEnded: its takt run ended (closed, killed) before the job
 	// did, and nobody else waits for it.
 	ReasonRunEnded = "its takt run ended"
-	// ReasonCallerGone: the same for a takt run on another computer, which
-	// only its silence tells.
-	ReasonCallerGone = "nobody has waited for it for a minute: its takt run ended or lost the network"
 )
 
 func (c *Coordinator) scheduleTick() {
@@ -932,7 +929,7 @@ func (c *Coordinator) scheduleTick() {
 			c.cancelLocked(r.ID, ReasonRunEnded, "cancelled")
 			continue
 		}
-		if silent[r.ID] && c.endSilentLocked(r) {
+		if silent[r.ID] != "" && c.endSilentLocked(r, silent[r.ID]) {
 			continue
 		}
 		activeRunning = append(activeRunning, r)
@@ -943,7 +940,7 @@ func (c *Coordinator) scheduleTick() {
 	// Filter out attached duplicates and orphaned queued jobs whose submitter died.
 	var realQueued []model.Job
 	for _, j := range queued {
-		if silent[j.ID] && c.endSilentLocked(j) {
+		if silent[j.ID] != "" && c.endSilentLocked(j, silent[j.ID]) {
 			continue
 		}
 		if j.AttachedTo != "" {
@@ -1932,7 +1929,7 @@ func (c *Coordinator) Wait(ctx context.Context, jobID string) (model.Job, error)
 	}
 	ch := make(chan model.Job, 1)
 	c.waiters[jobID] = append(c.waiters[jobID], ch)
-	delete(c.aloneSince, jobID)
+	delete(c.alone, jobID)
 	c.mu.Unlock()
 
 	select {

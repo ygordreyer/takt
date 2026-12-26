@@ -33,6 +33,7 @@ func races(n int) int {
 // waitingRun is a takt run that waits for its job.
 type waitingRun struct {
 	cmd  *exec.Cmd
+	out  bytes.Buffer // of callFrom only
 	err  bytes.Buffer
 	name string
 }

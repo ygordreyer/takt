@@ -19,6 +19,9 @@ type FleetSettings struct {
 	Seats        map[string]int `json:"seats,omitempty"`
 	// StartLimit is how long a job's command may take to start.
 	StartLimit string `json:"start_limit,omitempty"`
+	// CallerLease is how long a job goes on while its caller's computer
+	// sleeps or is off the network.
+	CallerLease string `json:"caller_lease,omitempty"`
 	MemorySettings
 }
 
@@ -26,8 +29,9 @@ type FleetSettings struct {
 // goes back to Takt's own.
 type FleetSettingsChange struct {
 	RerunDefault *string `json:"rerun_default,omitempty"`
-	Seats        *string `json:"seats,omitempty"`       // all of them, as unity=1,phone=2
-	StartLimit   *string `json:"start_limit,omitempty"` // 30s, 2m or off
+	Seats        *string `json:"seats,omitempty"`        // all of them, as unity=1,phone=2
+	StartLimit   *string `json:"start_limit,omitempty"`  // 30s, 2m or off
+	CallerLease  *string `json:"caller_lease,omitempty"` // 10m, 2h
 	MemorySettingsChange
 }
 
@@ -42,6 +46,9 @@ func (c *Coordinator) FleetSettings() (FleetSettings, error) {
 		return s, err
 	}
 	if s.StartLimit, err = c.store.FleetSetting(startLimitKey); err != nil {
+		return s, err
+	}
+	if s.CallerLease, err = c.store.FleetSetting(callerLeaseKey); err != nil {
 		return s, err
 	}
 	s.MemorySettings, err = c.memorySettings()
@@ -64,6 +71,12 @@ func (c *Coordinator) SetFleetSettings(ch FleetSettingsChange, from string) (Fle
 			return FleetSettings{}, err
 		}
 		set[startLimitKey] = *ch.StartLimit
+	}
+	if ch.CallerLease != nil {
+		if _, err := ParseCallerLease(*ch.CallerLease); err != nil {
+			return FleetSettings{}, err
+		}
+		set[callerLeaseKey] = *ch.CallerLease
 	}
 	if ch.Seats != nil {
 		seats, err := model.ParseSeats(*ch.Seats)

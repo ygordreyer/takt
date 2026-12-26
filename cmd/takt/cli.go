@@ -564,7 +564,7 @@ const exitCodesText = `takt exits with:
        job that waits for a seat that a job it runs in holds, when it
        can't have it: it never runs. And a before-start or never job
        that was taken out of the queue because the coordinator heard
-       nothing from its takt run for a minute
+       nothing from its takt run for too long
   76   the job was interrupted: its machine failed, slept or was needed, and
        its rerun policy keeps Takt from running it again; or takt run
        stopped waiting and can't tell whether it started or still will

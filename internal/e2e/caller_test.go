@@ -148,7 +148,7 @@ func (f *fleet) callFrom(caller, name, command string, flags ...string) *waiting
 	args := append([]string{"run", "--cores", "1", "--mem", "64M", "--isolation", "native", "--feature", hostFeature(), "--name", name}, flags...)
 	r.cmd = exec.Command(taktBin, append(args, "--", "sh", "-c", command)...)
 	r.cmd.Dir, r.cmd.Env = f.repo, f.env(caller+"-people")
-	r.cmd.Stderr = &r.err
+	r.cmd.Stdout, r.cmd.Stderr = &r.out, &r.err
 	if err := r.cmd.Start(); err != nil {
 		f.t.Fatal(err)
 	}
@@ -369,7 +369,8 @@ func TestACoordinatorRestartEndsNoWaitedJob(t *testing.T) {
 			t.Fatalf("%s after the restart: %s is %s (%s)", time.Since(up).Round(time.Second), name, j.State, j.Reason)
 		}
 	}
-	f.untilNamed("dead", model.StateCancelled, 40*time.Second)
+	// From when its computer links again, which can take its worker 30 seconds.
+	f.untilNamed("dead", model.StateCancelled, 75*time.Second)
 	if err := os.WriteFile(finish, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

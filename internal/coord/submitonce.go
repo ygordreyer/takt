@@ -35,11 +35,14 @@ func (e *SubmitUnansweredError) Error() string {
 func submitOnce(ctx context.Context, id string, send func(context.Context) error) error {
 	var sent atomic.Bool
 	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent.Store(true) }})
-	deadline := time.Now().Add(SubmitRetryFor)
+	var deadline time.Time // from the first lost answer, which a sleep can delay past any
 	for {
 		err := send(traced)
 		if !sent.Load() || !answerLost(err) {
 			return err
+		}
+		if deadline.IsZero() {
+			deadline = time.Now().Add(SubmitRetryFor)
 		}
 		if ctx.Err() != nil || time.Now().After(deadline) {
 			return &SubmitUnansweredError{JobID: id, Err: err}

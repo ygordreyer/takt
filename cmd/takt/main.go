@@ -1052,11 +1052,15 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	if err != nil {
 		fatal(err)
 	}
-	if done.Withdrawn && done.Reason == coord.ReasonCallerGone {
+	if done.Withdrawn && coord.CallerGone(done.Reason) {
 		fmt.Fprintf(os.Stderr, "takt: the coordinator heard nothing from here for too long and took %s out of the queue (exit %d). It never started and never will, so you can run it again.\n", done.ID, exitNeedsPerson)
 		os.Exit(exitNeedsPerson)
 	}
-	if logs, err := coord.NewClient(stateDir).Logs(context.Background(), done.ID); err == nil && logs != "" {
+	var logs string
+	if askAgain(done.ID, "output", "takt logs "+done.ID, func() (err error) {
+		logs, err = coord.NewClient(stateDir).Logs(context.Background(), done.ID)
+		return err
+	}) == nil {
 		fmt.Print(logs)
 	}
 	deliverArtifacts(stateDir, done)
@@ -1099,7 +1103,11 @@ func submittedLine(j model.Job, block bool) string {
 // its checkout, as the person running this (a system install's service
 // never writes into a home), and says what it wrote; it returns how many.
 func deliverArtifacts(stateDir string, j model.Job) int {
-	written, err := coord.NewClient(stateDir).DeliverArtifacts(context.Background(), j)
+	var written []string
+	err := askAgain(j.ID, "files", "takt artifacts "+j.ID, func() (err error) {
+		written, err = coord.NewClient(stateDir).DeliverArtifacts(context.Background(), j)
+		return err
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "takt: warning collecting artifacts: %v\n", err)
 	}
@@ -1107,6 +1115,20 @@ func deliverArtifacts(stateDir string, j model.Job) int {
 		fmt.Fprintf(os.Stderr, "takt: collected %d artifact(s): %s\n", len(written), strings.Join(written, ", "))
 	}
 	return len(written)
+}
+
+// askAgain asks for what of job id, which is over, until the coordinator
+// answers or stays away for long, and says so when it has to wait.
+func askAgain(id, what, fetch string, ask func() error) error {
+	waited := false
+	err := coord.AskAgain(context.Background(), ask, func(err error) {
+		waited = true
+		fmt.Fprintf(os.Stderr, "takt: %s is over, and its %s didn't arrive (%v); asking again\n", id, what, err)
+	})
+	if waited && err != nil {
+		fmt.Fprintf(os.Stderr, "takt: gave up on %s's %s: %s brings them later\n", id, what, fetch)
+	}
+	return err
 }
 
 // sayWhyItWaits tells, on stderr, why job id still waits in the queue after
@@ -1125,7 +1147,7 @@ func sayWhyItWaits(stateDir, id string, handBack, once bool) (stop func()) {
 	go func() {
 		defer close(done)
 		said := ""
-		var stuckSince time.Time
+		var stuck stuckWait
 		t := time.NewTicker(10 * time.Second)
 		defer t.Stop()
 		for {
@@ -1136,9 +1158,10 @@ func sayWhyItWaits(stateDir, id string, handBack, once bool) (stop func()) {
 			}
 			st, err := coord.NewClient(stateDir).Status(ctx)
 			if err != nil {
+				stuck.unknown()
 				continue
 			}
-			stuck := false
+			needsPerson := false
 			for _, q := range st.Queued {
 				if q.ID != id || q.WaitReason == "" || ctx.Err() != nil {
 					continue
@@ -1147,16 +1170,11 @@ func sayWhyItWaits(stateDir, id string, handBack, once bool) (stop func()) {
 					said = q.WaitReason
 					fmt.Fprintf(os.Stderr, "takt: %s waits: %s\n", id, said)
 				}
-				stuck = q.WaitNeedsPerson
+				needsPerson = q.WaitNeedsPerson
 			}
-			switch {
-			case !stuck:
-				stuckSince = time.Time{}
-			case stuckSince.IsZero():
-				stuckSince = time.Now()
-			case handBack && time.Since(stuckSince) >= handBackAfter && ctx.Err() == nil:
+			if stuck.long(needsPerson, time.Now()) && handBack && ctx.Err() == nil {
 				if once && !giveUp(stateDir, id, said) {
-					stuckSince = time.Time{} // it is on a machine now: follow it
+					stuck.unknown() // it is on a machine now: follow it
 					continue
 				}
 				if !once {
@@ -1175,6 +1193,26 @@ func sayWhyItWaits(stateDir, id string, handBack, once bool) (stop func()) {
 // handBackAfter is how long a job may wait on a person before a takt run
 // or takt wait that no one watches stops waiting for it.
 const handBackAfter = 30 * time.Second
+
+// stuckWait counts how long a job has waited on a person without a break.
+// A time nobody asked in, because the coordinator didn't answer or this
+// computer slept, says nothing about the job.
+type stuckWait struct{ since, last time.Time }
+
+func (s *stuckWait) unknown() { *s = stuckWait{} }
+
+func (s *stuckWait) long(needsPerson bool, now time.Time) bool {
+	if !needsPerson {
+		s.unknown()
+		return false
+	}
+	// Round drops the clock that stands still while the computer sleeps.
+	if s.since.IsZero() || now.Round(0).Sub(s.last.Round(0)) >= handBackAfter {
+		s.since = now
+	}
+	s.last = now
+	return now.Sub(s.since) >= handBackAfter
+}
 
 // noOneWatches says this command prints to no terminal: an agent or a
 // script ran it. A person who only redirects stdout still reads stderr.

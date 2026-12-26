@@ -317,25 +317,49 @@ type Machine struct {
 type CPUCheck struct {
 	TookMS  int       `json:"took_ms"`           // how long it took, or has taken so far
 	Waiting bool      `json:"waiting,omitempty"` // it isn't through yet
-	Slow    bool      `json:"slow,omitempty"`    // jobs would starve here: no new ones until it is quick again
+	Slow    bool      `json:"slow,omitempty"`    // it took so long that jobs would starve here, and hasn't been quick again since
 	Since   time.Time `json:"since,omitzero"`    // when it got slow
+	// SharePct is how much of a processor a busy program gets at that
+	// priority, as last measured (nil: not yet, or a worker too old to say).
+	// Overloaded says it has been little for a while, and not because of
+	// Takt's own jobs. Old says the worker, itself short of processor time,
+	// measured nothing lately.
+	SharePct   *int `json:"share_pct,omitempty"`
+	Overloaded bool `json:"overloaded,omitempty"`
+	Old        bool `json:"old,omitempty"`
 }
 
-// CPUStarved says why m gets no new jobs for want of processor time, or "".
+// CPUStarved says why m gets no new jobs for want of processor time, or "":
+// not even a tiny process gets through now.
 func (m Machine) CPUStarved() string {
 	c := m.CPUCheck
-	if c == nil || !c.Slow {
+	if c == nil || !c.Slow || !c.Waiting {
 		return ""
 	}
 	d, step := time.Duration(c.TookMS)*time.Millisecond, 100*time.Millisecond
 	if d >= 10*time.Second {
 		step = time.Second
 	}
-	took := d.Round(step).String()
-	if c.Waiting {
-		return "starved: a tiny process at its jobs' priority has waited " + took + " for processor time"
+	return "starved: a tiny process at its jobs' priority has waited " + d.Round(step).String() + " for processor time"
+}
+
+// CPUOverloaded says how other work slows the jobs on m down, or "", and
+// how much of a processor one would get, in percent.
+func (m Machine) CPUOverloaded() (why string, share int) {
+	c := m.CPUCheck
+	switch {
+	case c == nil:
+		return "", 100
+	case c.Overloaded && c.SharePct != nil:
+		return fmt.Sprintf("a job would get about %d%% of a processor", *c.SharePct), *c.SharePct
+	case c.Slow && !c.Waiting:
+		return "a tiny process took " + time.Duration(c.TookMS*int(time.Millisecond)).Round(100*time.Millisecond).String() + " to run", 0
+	case c.Old:
+		return "its worker gets too little processor time to say how much", 0
+	case c.SharePct != nil:
+		return "", *c.SharePct
 	}
-	return "starved: a tiny process at its jobs' priority took " + took + ", and it must be quick again first"
+	return "", 100
 }
 
 // DefaultSafetyMemMB is Machine.SafetyMemMB of a machine with totalMB

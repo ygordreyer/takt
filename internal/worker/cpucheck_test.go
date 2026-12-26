@@ -95,7 +95,7 @@ func TestOneCPUCheckAtATime(t *testing.T) {
 			started <- struct{}{}
 			<-ctx.Done()
 			return ctx.Err()
-		}, nil)
+		}, nil, nil, nil)
 	}()
 	<-started
 	time.Sleep(50 * time.Millisecond)
@@ -114,9 +114,16 @@ func TestStarvedMachineSaysSo(t *testing.T) {
 	if n := cpuNotes(model.Machine{CPUCheck: &model.CPUCheck{TookMS: 20}}); n != nil {
 		t.Errorf("a quick one says %+v", n)
 	}
-	n := cpuNotes(model.Machine{CPUCheck: &model.CPUCheck{TookMS: 88978, Slow: true}})
-	if len(n) != 1 || n[0].Blocking || n[0].Detail != "no new jobs start here, since they would be starved: a tiny process at its jobs' priority took 1m29s, and it must be quick again first" {
-		t.Errorf("says %+v", n)
+	share := 18
+	for want, c := range map[string]model.CPUCheck{
+		"no new jobs start here, since they would be starved: a tiny process at its jobs' priority has waited 1m29s for processor time": {TookMS: 88978, Slow: true, Waiting: true},
+		"slowed by other work: a tiny process took 6s to run; jobs go elsewhere first":                                                  {TookMS: 6000, Slow: true},
+		"slowed by other work: a job would get about 18% of a processor; jobs go elsewhere first":                                       {TookMS: 20, SharePct: &share, Overloaded: true},
+		"slowed by other work: its worker gets too little processor time to say how much; jobs go elsewhere first":                      {TookMS: 20, Old: true},
+	} {
+		if n := cpuNotes(model.Machine{CPUCheck: &c}); len(n) != 1 || n[0].Blocking || n[0].Detail != want {
+			t.Errorf("says %+v, want %s", n, want)
+		}
 	}
 }
 

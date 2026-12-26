@@ -36,6 +36,8 @@ func RunCLI(args []string) int {
 		return RunDetached(args[1])
 	case "start-job": // a job's process, until the coordinator lets its command start (permission_unix.go)
 		return runStartJob(args[1:])
+	case "cpu-share": // keeps busy for a moment and prints how much of a processor it got (cpushare.go)
+		return runCPUShare(args[1:])
 	case "push-image": // pushes a built image in the background
 		if len(args) != 2 {
 			fmt.Fprintln(os.Stderr, "usage: takt worker push-image <request file>")

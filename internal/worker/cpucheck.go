@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +21,17 @@ import (
 // priority jobs get, and one that takes too long keeps new jobs away
 // (model.CPUCheck). Linux says it itself (cpupsi.go).
 //
+// That one is through at once also where a job would crawl: macOS favours a
+// process that has used no processor time yet. So after it one that keeps
+// busy for a moment says how much of a processor a job would get
+// (measureShare), and little of it, twice in three times, means the machine
+// is overloaded: jobs go elsewhere first (sched.Overloaded). The processor's
+// use doesn't say it. In Interactive mode a Mac with Apple silicon runs jobs
+// on its efficiency cores alone, which others can fill while the rest idles.
+//
+// What Takt's own jobs use up doesn't count: a machine they keep busy goes
+// by their cores, and is free as soon as they end.
+//
 // There is never more than one such process. One that is stuck is left
 // waiting, and the time it has waited is the reading: ending it to start
 // another would only add work.
@@ -28,6 +41,11 @@ const (
 	cpuCheckSlow  = 5 * time.Second // from here on jobs would starve
 	cpuCheckQuick = 2 * time.Second // this many in a row under it, and they wouldn't any more:
 	cpuQuickRuns  = 3
+
+	cpuShareLow  = 40               // percent of a processor: below it a machine is overloaded
+	cpuShareFine = 60               // and at this it no longer is
+	cpuShareRuns = 3                // it goes by the middle one of so many
+	cpuCheckOld  = 45 * time.Second // nothing measured for so long: the worker is starved too
 )
 
 type cpuWatch struct {
@@ -38,6 +56,11 @@ type cpuWatch struct {
 	slow     bool
 	since    time.Time
 	quick    int
+
+	spinning   bool // the process that began is the busy one
+	shares     []int
+	overloaded bool
+	ended      time.Time
 
 	interactive bool               // the mode jobs run in, which sets their priority
 	again       context.CancelFunc // ends the check, or the pause after it
@@ -50,8 +73,44 @@ func (w *cpuWatch) begin(now time.Time, interactive bool, again context.CancelFu
 	defer w.mu.Unlock()
 	if interactive != w.interactive {
 		w.measured, w.slow, w.quick, w.took = false, false, 0, 0
+		w.shares, w.overloaded = nil, false
 	}
-	w.begun, w.interactive, w.again = now, interactive, again
+	w.begun, w.interactive, w.again, w.spinning = now, interactive, again, false
+}
+
+// spin takes in that the busy process starts.
+func (w *cpuWatch) spin(now time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.begun, w.spinning = now, true
+}
+
+// spun takes in how much of a processor it got, in percent. ours says
+// Takt's own jobs are what keeps the processors busy.
+func (w *cpuWatch) spun(now time.Time, share int, ours bool, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.begun, w.spinning, w.ended = time.Time{}, false, now
+	if err != nil {
+		return
+	}
+	if ours {
+		share = 100
+	}
+	w.shares = append(w.shares, share)
+	w.shares = w.shares[max(len(w.shares)-cpuShareRuns, 0):]
+	switch mid := w.share(); {
+	case mid < cpuShareLow:
+		w.overloaded = true
+	case mid >= cpuShareFine:
+		w.overloaded = false
+	}
+}
+
+// share is the middle one of the last shares, the higher of two.
+func (w *cpuWatch) share() int {
+	s := slices.Sorted(slices.Values(w.shares))
+	return s[len(s)/2]
 }
 
 // modeIs has the check done again at once when jobs run in another mode
@@ -70,7 +129,7 @@ func (w *cpuWatch) end(now time.Time, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	took := now.Sub(w.begun)
-	w.begun = time.Time{}
+	w.begun, w.ended = time.Time{}, now
 	if err != nil {
 		return
 	}
@@ -99,7 +158,17 @@ func (w *cpuWatch) reading(now time.Time) *model.CPUCheck {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	c := &model.CPUCheck{TookMS: int(w.took.Milliseconds())}
-	if !w.begun.IsZero() {
+	if len(w.shares) > 0 {
+		share := w.share()
+		c.SharePct, c.Overloaded = &share, w.overloaded
+	}
+	if !w.begun.IsZero() && w.spinning {
+		// One that gets nothing at all doesn't come back to say so.
+		if now.Sub(w.begun) >= cpuCheckSlow {
+			none := 0
+			c.SharePct, c.Overloaded = &none, true
+		}
+	} else if !w.begun.IsZero() {
 		waited := now.Sub(w.begun)
 		w.judge(now, waited)
 		if !w.measured || waited >= cpuCheckSlow {
@@ -108,6 +177,7 @@ func (w *cpuWatch) reading(now time.Time) *model.CPUCheck {
 	} else if !w.measured {
 		return nil
 	}
+	c.Old = w.begun.IsZero() && now.Sub(w.ended) >= cpuCheckOld
 	c.Slow = w.slow || !w.measured
 	if w.slow {
 		c.Since = w.since
@@ -117,14 +187,15 @@ func (w *cpuWatch) reading(now time.Time) *model.CPUCheck {
 
 var cpuChecks struct {
 	watch cpuWatch
+	ours  atomic.Bool // Takt's jobs keep the processors busy, as last probed
 	once  sync.Once
 	stop  context.CancelFunc
 	done  chan struct{}
 }
 
-// cpuCheckNow is Machine.CPUCheck. The first call starts the checks and
-// gives the first one a moment to come through.
-func cpuCheckNow() *model.CPUCheck {
+// cpuCheckNow is the CPUCheck of m, probed just now. The first call starts
+// the checks and gives the first one a moment to come through.
+func cpuCheckNow(m model.Machine) *model.CPUCheck {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" || testing.Testing() {
 		return nil
 	}
@@ -134,7 +205,7 @@ func cpuCheckNow() *model.CPUCheck {
 		first := make(chan struct{})
 		go func() {
 			defer close(cpuChecks.done)
-			watchCPU(ctx, &cpuChecks.watch, runCPUCheck, func() { close(first) })
+			watchCPU(ctx, &cpuChecks.watch, runCPUCheck, measureShare, cpuChecks.ours.Load, func() { close(first) })
 		}()
 		select {
 		case <-first:
@@ -142,8 +213,31 @@ func cpuCheckNow() *model.CPUCheck {
 		}
 	})
 	interactive, _, _ := storedInteractive()
+	cpuChecks.ours.Store(jobsFillCPU(m, jobCores(interactive), unmeasuredJob(m)))
 	cpuChecks.watch.modeIs(interactive)
-	return cpuChecks.watch.reading(time.Now())
+	return madeUpLoad(m.Name, cpuChecks.watch.reading(time.Now()))
+}
+
+// jobsFillCPU says whether Takt's jobs on m use half or more of the cores
+// jobs can get there. One that isn't measured may well.
+func jobsFillCPU(m model.Machine, cores int, unmeasured bool) bool {
+	used := 0.0
+	for _, c := range m.JobsCPUCores {
+		used += c
+	}
+	return unmeasured || used >= float64(cores)/2
+}
+
+// unmeasuredJob says whether a job runs here whose use of the processor
+// nothing says, such as one in a VM of its own.
+func unmeasuredJob(m model.Machine) bool {
+	attempts, _ := nativeAttempts(func(req ExecRequest) bool { _, ok := m.JobsCPUCores[req.JobID]; return !ok })
+	for dir, req := range attempts {
+		if isDetachedRunnerAlive(dir, req.JobID, req.Attempt) {
+			return true
+		}
+	}
+	return false
 }
 
 // stopCPUCheck ends the checks, and the process of one still waiting.
@@ -160,7 +254,7 @@ func stopCPUCheck() {
 
 // watchCPU runs one check after the other until ctx ends. first is called
 // once the first is over.
-func watchCPU(ctx context.Context, w *cpuWatch, check func(context.Context, bool) error, first func()) {
+func watchCPU(ctx context.Context, w *cpuWatch, check func(context.Context, bool) error, measure func(context.Context, bool) (int, error), ours func() bool, first func()) {
 	said := false
 	for ctx.Err() == nil {
 		interactive, _, _ := storedInteractive()
@@ -172,6 +266,17 @@ func watchCPU(ctx context.Context, w *cpuWatch, check func(context.Context, bool
 			continue
 		}
 		w.end(time.Now(), err)
+		if err == nil {
+			before := ours()
+			w.spin(time.Now())
+			var share int
+			share, err = measure(round, interactive)
+			if round.Err() != nil {
+				again()
+				continue
+			}
+			w.spun(time.Now(), share, before || ours(), err)
+		}
 		if err != nil && !said {
 			fmt.Fprintf(os.Stderr, "takt worker: can't time a process at the jobs' priority: %v\n", err)
 			said = true
@@ -189,11 +294,13 @@ func watchCPU(ctx context.Context, w *cpuWatch, check func(context.Context, bool
 }
 
 // cpuNotes says on the machine's own card and in takt doctor why it gets
-// no jobs.
+// no jobs, or only those that find no room elsewhere.
 func cpuNotes(m model.Machine) []model.ReadyItem {
-	why := m.CPUStarved()
-	if why == "" {
-		return nil
+	if why := m.CPUStarved(); why != "" {
+		return []model.ReadyItem{{What: "Processor", Detail: "no new jobs start here, since they would be " + why}}
 	}
-	return []model.ReadyItem{{What: "Processor", Detail: "no new jobs start here, since they would be " + why}}
+	if why, _ := m.CPUOverloaded(); why != "" {
+		return []model.ReadyItem{{What: "Processor", Detail: "slowed by other work: " + why + "; jobs go elsewhere first"}}
+	}
+	return nil
 }

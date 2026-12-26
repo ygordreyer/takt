@@ -47,7 +47,7 @@ func Calls(name string) map[string]link.Command {
 		"probe": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
 			m := Probe(name, len(args) == 1 && args[0] == "fresh")
 			noteWorkDisk(m.WorkDisk)
-			m.CPUCheck = cpuCheckNow()
+			m.CPUCheck = cpuCheckNow(m)
 			m.Readiness = append(m.Readiness, cpuNotes(m)...)
 			return m, nil
 		},

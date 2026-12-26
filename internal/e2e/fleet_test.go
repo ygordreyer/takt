@@ -305,7 +305,8 @@ func (f *fleet) workerCmd(m *machine) *exec.Cmd {
 		m.join = nil
 	}
 	cmd := exec.Command(bin, args...)
-	cmd.Env = f.env(m.name, m.env...)
+	// How busy the computer that runs the tests is isn't what they test.
+	cmd.Env = f.env(m.name, append([]string{"TAKT_TEST_CPU_SHARE=" + m.name + "=100"}, m.env...)...)
 	return cmd
 }
 

@@ -23,7 +23,7 @@ type background struct {
 	description string   // what systemctl shows
 	maxSec      int      // RuntimeMaxSec, or 0 for no limit
 	env         []string // NAME=VALUE for it alone
-	log         string   // where its output goes without systemd ("" drops it)
+	log         string   // where its output goes without systemd ("": the worker's own log)
 }
 
 // backgroundBus is the user bus startBackground hands work to the user
@@ -81,14 +81,11 @@ func startBackground(b background, argv ...string) (pid int, err error) {
 			return 0, fmt.Errorf("systemd-run %s: %w (%s)", b.unit, err, strings.TrimSpace(string(out)))
 		}
 	}
-	out, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
-	if b.log != "" {
-		out, err = os.OpenFile(b.log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	}
+	out, done, err := backgroundLog(b.log)
 	if err != nil {
 		return 0, err
 	}
-	defer out.Close()
+	defer done()
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.Env = append(os.Environ(), b.env...)
@@ -139,4 +136,22 @@ func busUnreachable(out string) bool {
 // detachProcess starts cmd in a session of its own, so it outlives the worker.
 func detachProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+}
+
+// backgroundLog opens what a process startBackground starts itself writes
+// to: the file at path, or this worker's own log. Only a file: a process
+// that outlives the worker must not hold its terminal or a pipe open.
+// done closes it here once the process has it.
+func backgroundLog(path string) (out *os.File, done func(), err error) {
+	if path == "" {
+		path = os.DevNull
+		if st, err := os.Stderr.Stat(); err == nil && st.Mode().IsRegular() {
+			return os.Stderr, func() {}, nil
+		}
+	}
+	out, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, func() { _ = out.Close() }, nil
 }

@@ -29,6 +29,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 
 	"takt.now/takt/internal/filelock"
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/paths"
 )
@@ -359,7 +360,7 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 	var result bytes.Buffer
 	stderr := &tailBuffer{max: 4096}
 	cmd.Stdout = &result
-	cmd.Stderr = io.MultiWriter(out, stderr)
+	cmd.Stderr = io.MultiWriter(joblog.Own(out), stderr)
 	err := cmd.Run()
 	var res ExecResult
 	if json.Unmarshal(result.Bytes(), &res) == nil {
@@ -372,7 +373,7 @@ func runContainerInWSL(ctx context.Context, req ExecRequest, out io.Writer) Exec
 	if err != nil {
 		msg = err.Error()
 	}
-	return ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): " + msg + ": " + strings.TrimSpace(lastLines(decodeWSLOutput([]byte(stderr.String())), 3))}
+	return ExecResult{ExitCode: 1, InfraError: "Linux VM (WSL 2): " + msg + ": " + strings.TrimSpace(lastLines(joblog.Plain(decodeWSLOutput([]byte(stderr.String()))), 3))}
 }
 
 // ensureWSLDistro makes Takt's distro the first time, sets it up, starts

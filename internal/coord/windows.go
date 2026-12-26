@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/worker"
 )
@@ -201,7 +203,7 @@ func (c *Coordinator) vmLinkURLs(host model.Machine) []string {
 // runWindowsVMJob runs j on a worker of its own in a fresh VM on host. It
 // reports false when it couldn't start that way and the caller should
 // fall back to the host's SSH runner.
-func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host model.Machine, req worker.ExecRequest, capMem int, logFile *os.File) bool {
+func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host model.Machine, req worker.ExecRequest, capMem int, logFile io.Writer, closeLog func() error) bool {
 	binary, ok := windowsVMBinary(j.Canary != "")
 	if !ok {
 		return false
@@ -323,7 +325,7 @@ func (c *Coordinator) runWindowsVMJob(ctx context.Context, j model.Job, host mod
 	}
 	c.launchTaken(&j)
 	c.tokens.markStarted(name)
-	_ = logFile.Close()
+	_ = closeLog()
 	c.attachAndFinish(j, vm, 0, capMem)
 	return true
 }
@@ -353,7 +355,7 @@ func (c *Coordinator) workerRestarted(host model.Machine) bool {
 // its attempt on host (a worker update cut off the build of its Windows
 // image): a new attempt, with no failure counted against the host and no
 // retry used, so the host may take it again.
-func (c *Coordinator) backToQueueAfterRestart(j model.Job, host model.Machine, logFile *os.File) {
+func (c *Coordinator) backToQueueAfterRestart(j model.Job, host model.Machine, logFile io.Writer) {
 	if ok, proof := c.mayRunAgain(&j, 0); !ok {
 		c.interrupt(j, host, machineLabelFor(host)+"'s worker restarted while starting this job's VM", proof, 0)
 		return
@@ -566,7 +568,7 @@ func (c *Coordinator) lostWindowsVMAttempt(j model.Job) {
 		return
 	}
 	if f, err := os.OpenFile(j.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-		_, _ = fmt.Fprintf(f, "\ntakt: the coordinator restarted and couldn't pick this job up again in its Windows VM on %s, so it went back to the queue\n", host)
+		_, _ = fmt.Fprintf(joblog.Notes(f), "\ntakt: the coordinator restarted and couldn't pick this job up again in its Windows VM on %s, so it went back to the queue\n", host)
 		_ = f.Close()
 	}
 	_ = os.Remove(attachOffsetPath(j.LogPath))

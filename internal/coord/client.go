@@ -21,6 +21,7 @@ import (
 
 	"takt.now/takt/internal/filelock"
 	"takt.now/takt/internal/gitship"
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/scratch"
@@ -766,15 +767,24 @@ func (c *Client) CancelDrain(ctx context.Context) error {
 	return c.doJSON(ctx, "POST", "/drain/cancel", nil, nil)
 }
 
+// Logs is a job's whole log as a person reads it: its output, and what
+// Takt said of it.
 func (c *Client) Logs(ctx context.Context, jobID string) (string, error) {
+	log, err := c.MarkedLogs(ctx, jobID)
+	return joblog.Plain(log), err
+}
+
+// MarkedLogs is a job's log with Takt's own lines marked (joblog.Split
+// takes them out of the job's output).
+func (c *Client) MarkedLogs(ctx context.Context, jobID string) (string, error) {
 	var b strings.Builder
 	err := c.StreamLogs(ctx, jobID, &b)
 	return b.String(), err
 }
 
-// StreamLogs copies a job's log to w as the coordinator sends it.
+// StreamLogs copies a job's marked log to w as the coordinator sends it.
 func (c *Client) StreamLogs(ctx context.Context, jobID string, w io.Writer) error {
-	req, err := c.newRequest(ctx, "GET", "/jobs/"+url.PathEscape(jobID)+"/logs", nil)
+	req, err := c.newRequest(ctx, "GET", "/jobs/"+url.PathEscape(jobID)+"/logs?marks=1", nil)
 	if err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/sched"
 )
@@ -131,7 +132,7 @@ func (c *Coordinator) failUnplaceableLocked(j model.Job, why string, exit int) {
 	j.EndedAt = time.Now()
 	if j.LogPath != "" {
 		if f, err := os.OpenFile(j.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-			_, _ = fmt.Fprintln(f, "takt:", why)
+			_, _ = fmt.Fprintln(joblog.Notes(f), "takt:", why)
 			_ = f.Close()
 		}
 	}

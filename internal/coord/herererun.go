@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/worker"
 )
 
@@ -26,6 +27,6 @@ func appendJobLog(path, line string) {
 	if err != nil {
 		return
 	}
-	_, _ = fmt.Fprintf(f, "\ntakt: %s\n", line)
+	_, _ = fmt.Fprintf(joblog.Notes(f), "\ntakt: %s\n", line)
 	_ = f.Close()
 }

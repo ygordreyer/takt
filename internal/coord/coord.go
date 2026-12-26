@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/power"
 	"takt.now/takt/internal/registry"
@@ -1186,12 +1187,16 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		logFlags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
 		_ = os.WriteFile(attachOffsetPath(j.LogPath), []byte("0"), 0o600)
 	}
-	logFile, err := os.OpenFile(j.LogPath, logFlags, 0o600)
+	file, err := os.OpenFile(j.LogPath, logFlags, 0o600)
 	if err != nil {
 		c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, "create log: "+err.Error(), "infra", m)
 		return
 	}
-	defer logFile.Close()
+	defer file.Close()
+	if j.Attempt() > 0 {
+		_, _ = file.WriteString(joblog.PrepareEnd) // the last run may have been killed in its prepare step
+	}
+	logFile := joblog.Notes(file) // what is said here is Takt's, not the job's
 
 	c.mu.Lock()
 	var sealed string
@@ -1314,7 +1319,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		_, _ = fmt.Fprintf(logFile, "takt: canary: this job runs with takt %s\n", j.Canary)
 	}
 
-	if sched.InWindowsVM(m, j) && c.runWindowsVMJob(ctx, j, m, req, capMem, logFile) {
+	if sched.InWindowsVM(m, j) && c.runWindowsVMJob(ctx, j, m, req, capMem, logFile, file.Close) {
 		return // ran on a worker of its own in its VM; else the host's SSH runner takes it
 	}
 
@@ -1364,7 +1369,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 	if len(j.Seats) > 0 {
 		_ = c.store.SeatAcked(j.ID, j.Attempt())
 	}
-	_ = logFile.Close()
+	_ = file.Close()
 	c.attachAndFinish(j, m, 0, capMem)
 }
 
@@ -1521,18 +1526,19 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		go c.watchStart(ctx, j, m)
 	}
 
-	logFile, err := os.OpenFile(j.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	file, err := os.OpenFile(j.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		if !c.isStopping() {
 			c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, "open log: "+err.Error(), "infra", m)
 		}
 		return
 	}
-	defer logFile.Close()
+	defer file.Close()
+	logFile := joblog.Notes(file)
 
 	var res worker.ExecResult
 	for {
-		cw := &countingWriter{w: logFile, base: offset, path: attachOffsetPath(j.LogPath)}
+		cw := &countingWriter{w: file, base: offset, path: attachOffsetPath(j.LogPath)}
 		res = c.remoteFor(m).AttachJob(ctx, j.ID, j.Attempt(), offset, cw)
 		offset += cw.n
 		// A dropped link (the worker restarting to update, a network blip)
@@ -1569,7 +1575,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 	c.letGo(j, m)
 }
 
-func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m model.Machine, res worker.ExecResult, capMem int, logFile *os.File) {
+func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m model.Machine, res worker.ExecResult, capMem int, logFile io.Writer) {
 	if c.isStopping() {
 		return
 	}
@@ -2550,6 +2556,12 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			return
 		}
 		defer f.Close()
+		if r.URL.Query().Get("marks") == "" { // a client that knows of none
+			all := joblog.NewSplitter(w, w)
+			_, _ = io.Copy(all, f)
+			_ = all.Flush()
+			return
+		}
 		_, _ = io.Copy(w, f)
 	})))
 	c.addForwardRoutes(mux, withVersion)

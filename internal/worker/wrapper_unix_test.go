@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"takt.now/takt/internal/joblog"
 )
 
 // recordingWrapper writes the arguments it got to a file and becomes the
@@ -38,8 +40,10 @@ func TestAJobStartsThroughItsWrapper(t *testing.T) {
 	if res.ExitCode != 7 || res.InfraError != "" {
 		t.Fatalf("%+v\n%s", res, out.String())
 	}
-	if want := "it's " + os.Getenv("HOME") + " []\n"; !strings.Contains(out.String(), "prepared\n"+want) {
-		t.Fatalf("output %q, want %q", out.String(), want)
+	var own, notes bytes.Buffer
+	_ = joblog.Split(out.String(), &own, &notes)
+	if want := "it's " + os.Getenv("HOME") + " []\n"; own.String() != want || notes.String() != "takt: preparing: echo prepared\nprepared\n" {
+		t.Fatalf("output %q, want %q; notes %q", own.String(), want, notes.String())
 	}
 	if b, _ := os.ReadFile(record); !strings.HasPrefix(string(b), "tag=tag\ncommand=") || strings.Count(string(b), "tag=") != 1 {
 		t.Fatalf("the wrapper got %q", b)

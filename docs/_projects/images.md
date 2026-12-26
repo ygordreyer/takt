@@ -26,7 +26,7 @@ To fix it, ask your agent: "Give this project a devcontainer for Takt." Or write
 | A `Dockerfile` at the repository's root | |
 | Your `takt/devcontainer.json`, then `/etc/takt/devcontainer.json` | The machine's default, for projects with none of the above. Yours is in `$XDG_CONFIG_HOME/takt/` on Linux (`~/.config/takt/` when it is unset), `~/Library/Application Support/takt/` on a Mac and `%AppData%\takt\` on Windows, which has no `/etc` default. It must name an `image`: a build context outside the project never ships with the job. |
 
-One machine builds the image and pushes it to the coordinator. The others pull it from there. A job's output says in one line when the image is ready.
+One machine builds the image and pushes it to the coordinator. The others pull it from there. `takt run` says in one line, on stderr, when the image is ready.
 
 When a lockfile or the Dockerfile changes, the machine that builds the new image takes the steps that didn't change from the last image of that Dockerfile and target in the coordinator's registry, so it runs only the steps from the first change on, even when its own build cache is empty. Docker reads the step cache from the image itself (`--cache-to type=inline`), so only the final stage's steps are reused in a multi-stage build. Build secrets aren't in the image or its cache.
 

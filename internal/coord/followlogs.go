@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/model"
 )
 
@@ -83,7 +84,8 @@ func (c *Coordinator) followLog(w http.ResponseWriter, r *http.Request, id strin
 // FollowLogs copies job id's log to w as it grows, until the job ends,
 // and returns the job's state when it started following (a job already
 // over prints its whole log and returns at once). A dropped connection
-// is resumed where it left off.
+// is resumed where it left off. Takt's own lines are marked in it
+// (joblog.NewSplitter).
 func (c *Client) FollowLogs(ctx context.Context, id string, w io.Writer) (model.JobState, error) {
 	var offset int64
 	var first model.JobState
@@ -152,23 +154,33 @@ type UntilResult struct {
 
 // LogsUntil follows job id's log until a line matches re, and returns
 // that line; when the job ends first, Matched is false. Each line read
-// goes to w too (nil discards them).
-func (c *Client) LogsUntil(ctx context.Context, id string, re *regexp.Regexp, w io.Writer) (UntilResult, error) {
+// goes on too, the job's to w and Takt's to notes (nil discards them).
+func (c *Client) LogsUntil(ctx context.Context, id string, re *regexp.Regexp, w, notes io.Writer) (UntilResult, error) {
 	if w == nil {
 		w = io.Discard
 	}
+	if notes == nil {
+		notes = io.Discard
+	}
 	fctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	m := &lineMatcher{re: re, w: w, onMatch: cancel}
-	state, err := c.FollowLogs(fctx, id, m)
-	if m.matched {
-		return UntilResult{Line: m.line, Matched: true, WasOver: state}, nil
+	job := &lineMatcher{re: re, w: w, onMatch: cancel}
+	takt := &lineMatcher{re: re, w: notes, onMatch: cancel}
+	out := joblog.NewSplitter(job, takt)
+	state, err := c.FollowLogs(fctx, id, out)
+	for _, m := range []*lineMatcher{job, takt} {
+		if m.matched {
+			return UntilResult{Line: m.line, Matched: true, WasOver: state}, nil
+		}
 	}
 	if err != nil {
 		return UntilResult{WasOver: state}, err
 	}
-	if m.finish() { // a last line without a newline
-		return UntilResult{Line: m.line, Matched: true, WasOver: state}, nil
+	_ = out.Flush()
+	for _, m := range []*lineMatcher{job, takt} {
+		if m.finish() { // a last line without a newline
+			return UntilResult{Line: m.line, Matched: true, WasOver: state}, nil
+		}
 	}
 	return UntilResult{WasOver: state}, nil
 }

@@ -767,7 +767,11 @@ func tidyBeforeJob(out io.Writer) string {
 	if !disksShort(ctx, keepFreePercent) {
 		return ""
 	}
-	rep := tidyIfShort(ctx, out)
+	log := out
+	if !ownedVM {
+		log = os.Stderr // the worker's log: what it removes was no part of this job
+	}
+	rep := tidyIfShort(ctx, log)
 	reportTidy(ctx, tidyMachineName(), rep)
 	least := leastFreePercent()
 	if !disksShort(ctx, least) {

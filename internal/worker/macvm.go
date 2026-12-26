@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"takt.now/takt/internal/joblog"
 )
 
 // macOS jobs run like GitHub's hosted Mac runners: each in a fresh VM cloned
@@ -90,8 +92,8 @@ func runInMacVM(ctx context.Context, req ExecRequest, checkout string, out io.Wr
 	// The script goes on stdin so secrets never show in a process list.
 	ex := exec.CommandContext(ctx, tartBin(), "exec", "-i", booted.name, "/bin/bash", "-l", "-s")
 	ex.Stdin = strings.NewReader(script)
-	ex.Stdout = out
-	ex.Stderr = out
+	ex.Stdout = joblog.Own(out)
+	ex.Stderr = joblog.Own(out)
 	err := ex.Run()
 	res := ExecResult{PrepareSec: prepSec}
 	if ctx.Err() == context.DeadlineExceeded {
@@ -190,7 +192,7 @@ func macVMScript(env []string, dir, prepare, command string) string {
 	}
 	fmt.Fprintf(&script, "cd %s || exit 1\n", shellQuote(dir))
 	if prepare != "" {
-		fmt.Fprintf(&script, "echo %s\n", shellQuote("takt: preparing: "+prepare))
+		fmt.Fprintf(&script, "printf '%s%%s\\n%s' %s\n", shellMark(joblog.PrepareStart), shellMark(joblog.PrepareEnd), shellQuote("takt: preparing: "+prepare))
 	}
 	script.WriteString(posixPrepared(prepare, command) + "\n")
 	return script.String()

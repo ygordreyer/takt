@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
+
+	"takt.now/takt/internal/joblog"
 )
 
 // A project's prepare step (takt.yml prepare, takt.toml [prepare]) runs
@@ -22,13 +25,23 @@ func prepareFailedLine(code int) string { return fmt.Sprintf("takt: prepare fail
 // command runs without it), and the job's command only if prepare passed.
 // The subshell stands alone rather than left of ||, where set -e would be
 // ignored and a failing line in the middle of prepare would go unnoticed.
+// What prepare prints stands between joblog's marks, so it is no output of
+// the job's; both its streams go to stdout, where the marks are, as a
+// container's stdout and stderr reach the log in no order between them.
 func posixPrepared(prepare, command string) string {
 	if prepare == "" {
 		return command
 	}
-	return "(\nset -e\n" + prepare + "\n)\nrc=$?\n" +
-		"if [ \"$rc\" -ne 0 ]; then echo \"takt: prepare failed (exit $rc)\" >&2; exit \"$rc\"; fi\n" +
+	return "printf '" + shellMark(joblog.PrepareStart) + "'\n" +
+		"(\nset -e\n" + prepare + "\n) 2>&1\nrc=$?\n" +
+		"if [ \"$rc\" -ne 0 ]; then echo \"takt: prepare failed (exit $rc)\"; exit \"$rc\"; fi\n" +
+		"printf '" + shellMark(joblog.PrepareEnd) + "'\n" +
 		command
+}
+
+// shellMark is one of joblog's marks in the format of a shell's printf.
+func shellMark(mark string) string {
+	return strings.NewReplacer("\\", `\\`, "\x1b", `\033`).Replace(mark)
 }
 
 // prepareWatch passes a job's output through and notes the exit code of a
@@ -56,7 +69,7 @@ func (p *prepareWatch) Write(b []byte) (int, error) {
 }
 
 func (p *prepareWatch) check() {
-	l := bytes.TrimRight(p.line, "\r ")
+	l := bytes.TrimRight(joblog.Strip(p.line), "\r ")
 	const prefix = "takt: prepare failed (exit "
 	if !bytes.HasPrefix(l, []byte(prefix)) || !bytes.HasSuffix(l, []byte(")")) {
 		return

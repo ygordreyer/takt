@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/paths"
 	"takt.now/takt/internal/systemdrun"
@@ -352,7 +353,8 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 	} else if req.MemLimitMB > 0 {
 		limitMB = req.MemLimitMB
 	}
-	out = shareWriter(out) // the OOM watch writes to it too
+	jobOut := shareWriter(joblog.Own(out)) // the OOM watch writes to it too
+	out = joblog.WithOwn(out, jobOut)
 	if req.TimeoutSec > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutSec)*time.Second)
@@ -451,8 +453,8 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 		// passes on little of it (shellArgv).
 		cmd.Stdin = bytes.NewReader(hereEnvInput(cmd.Env))
 	}
-	cmd.Stdout = out
-	cmd.Stderr = out
+	cmd.Stdout = jobOut
+	cmd.Stderr = jobOut
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if missing := req.missingProgram(req.WorkDir, cmd.Env, false); missing != "" {
@@ -479,6 +481,7 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 	}
 	cg = jobCgroupDir(unit, cg)
 	defer left.watch(ctx, cmd, cg, out)()
+	startLow(cmd.Process.Pid, req.Interactive)
 	capped := false // the kernel holds the job to a cap
 	if cg != "" {
 		_, capped = cgroupLimitBytes(cg)

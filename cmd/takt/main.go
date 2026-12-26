@@ -22,6 +22,7 @@ import (
 	"takt.now/takt/internal/coord"
 	"takt.now/takt/internal/gitship"
 	"takt.now/takt/internal/install"
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/link"
 	mcpserver "takt.now/takt/internal/mcp"
 	"takt.now/takt/internal/model"
@@ -961,7 +962,7 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 			MemMB:      jobReq.Needs.MemMB,
 			Priority:   prio,
 			TimeoutSec: jobReq.TimeoutSec,
-		}, os.Stdout)
+		}, joblog.Apart(os.Stdout, os.Stderr))
 		if res.FailReason != "" {
 			fmt.Fprintln(os.Stderr, "takt: "+worker.CapStopped(res.FailReason))
 		}
@@ -1058,10 +1059,10 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	}
 	var logs string
 	if askAgain(done.ID, "output", "takt logs "+done.ID, func() (err error) {
-		logs, err = coord.NewClient(stateDir).Logs(context.Background(), done.ID)
+		logs, err = coord.NewClient(stateDir).MarkedLogs(context.Background(), done.ID)
 		return err
 	}) == nil {
-		fmt.Print(logs)
+		_ = joblog.Split(logs, os.Stdout, os.Stderr)
 	}
 	deliverArtifacts(stateDir, done)
 	detail := fmt.Sprintf("exit %d", done.ExitCode)
@@ -1363,11 +1364,11 @@ func runLogs(stateDir string, args []string) {
 		if err != nil {
 			fatal(usageErr("logs", fmt.Sprintf("--until %q isn't a regular expression: %v", a.until, err)))
 		}
-		var w io.Writer // only the matching line, unless following
+		var w, notes io.Writer // only the matching line, unless following
 		if a.follow {
-			w = os.Stdout
+			w, notes = os.Stdout, os.Stderr
 		}
-		res, err := client.LogsUntil(ctx, a.id, re, w)
+		res, err := client.LogsUntil(ctx, a.id, re, w, notes)
 		if err != nil {
 			fatal(jobErr(a.id, err))
 		}
@@ -1385,7 +1386,9 @@ func runLogs(stateDir string, args []string) {
 		}
 		os.Exit(1)
 	case a.follow:
-		state, err := client.FollowLogs(ctx, a.id, os.Stdout)
+		out := joblog.NewSplitter(os.Stdout, os.Stderr)
+		state, err := client.FollowLogs(ctx, a.id, out)
+		_ = out.Flush()
 		if err != nil {
 			fatal(jobErr(a.id, err))
 		}
@@ -1404,11 +1407,11 @@ func runLogs(stateDir string, args []string) {
 			os.Exit(1)
 		}
 	default:
-		logs, err := client.Logs(ctx, a.id)
+		logs, err := client.MarkedLogs(ctx, a.id)
 		if err != nil {
 			fatal(jobErr(a.id, err))
 		}
-		fmt.Print(logs)
+		_ = joblog.Split(logs, os.Stdout, os.Stderr)
 	}
 }
 
@@ -1696,13 +1699,20 @@ func runMachineSet(stateDir string, args []string) {
 		fmt.Printf("takt: auto-sleep %s for %s\n", *auto, name)
 	}
 	if *interactive != "" {
-		if err := client.SetInteractive(context.Background(), name, *interactive == "on"); err != nil {
+		said, err := client.SetInteractive(context.Background(), name, *interactive == "on")
+		if err != nil {
 			fatal(machineErr(name, err))
 		}
+		if len(said) == 0 {
+			said = []string{"the coordinator is too old to say what that changed for the jobs already running"}
+		}
 		if *interactive == "on" {
-			fmt.Printf("takt: %s is in Interactive mode. Takt keeps %s free for you there, and runs its jobs at the lowest priority, including the ones already running.\n", name, keepWords(machine()))
+			fmt.Printf("takt: %s is in Interactive mode. Takt keeps %s free for you there, and starts jobs at the lowest priority.\n", name, keepWords(machine()))
 		} else {
-			fmt.Printf("takt: Interactive mode is off for %s. Its jobs, including the ones already running, run at normal priority and may use all of it.\n", name)
+			fmt.Printf("takt: Interactive mode is off for %s. Jobs start at normal priority there and may use all of it.\n", name)
+		}
+		for _, line := range said {
+			fmt.Println("takt:", line)
 		}
 	}
 	for _, c := range caps {

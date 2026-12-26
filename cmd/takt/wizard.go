@@ -840,7 +840,7 @@ func (w *wizard) finishNewFleet(stateDir string) {
 	client := coord.NewClient(stateDir)
 	bg := context.Background()
 	if interactive != nil {
-		_ = client.SetInteractive(bg, name, *interactive)
+		_, _ = client.SetInteractive(bg, name, *interactive)
 	}
 	if !jobs {
 		_, _ = client.SetPaused(bg, name, true)

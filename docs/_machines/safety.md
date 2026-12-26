@@ -108,7 +108,7 @@ On every OS, jobs run inside limits the system enforces, so they can't take the 
 | Linux, `--here` job | the jobs' shared budget, and a systemd scope in `takt-jobs.slice` with `MemoryMax` as its own limit, and `MemorySwapMax=0` so it can't swap beyond it | `CPUWeight` from its cores and priority, on every CPU |
 | Linux, native job (opt-in) | as the worker account in a separate checkout | whatever that account can access, including its services |
 | MXC sandbox (experimental) | inside a worker-provided sandbox | the writable job folder, read-only Git objects, platform tools and declared job environment |
-| Mac, native job | Takt monitors the process tree and stops it at its memory limit | the host scheduler |
+| Mac, native job | Takt monitors the process tree and stops it at its memory limit | nice 10; the background state in Interactive mode |
 | Mac, macOS VM job | the VM's size: the job's memory and cores (at least 4 GB and 2) | the VM's cores |
 | Mac, container job | `--memory`, inside the Linux VM's fixed size | `--cpu-shares` |
 | Windows, native job | the Job Object's memory limit | the lowest weight in Interactive mode |

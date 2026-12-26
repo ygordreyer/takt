@@ -30,7 +30,7 @@ func logsUntil(ctx context.Context, client *coord.Client, req *mcp.CallToolReque
 	wctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	stop := sendProgress(wctx, client, req, in.JobID, start)
-	res, err := client.LogsUntil(wctx, in.JobID, re, nil)
+	res, err := client.LogsUntil(wctx, in.JobID, re, nil, nil)
 	stop()
 	out := map[string]any{"job_id": in.JobID}
 	switch {

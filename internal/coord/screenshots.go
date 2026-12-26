@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/model"
 )
 
@@ -114,5 +115,5 @@ func logTail(path string, n int64) string {
 		}
 	}
 	b, _ := io.ReadAll(io.LimitReader(f, n))
-	return string(b)
+	return joblog.Plain(string(b))
 }

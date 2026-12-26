@@ -168,6 +168,23 @@ func TestWhatFinishedJobsLeftMakesRoom(t *testing.T) {
 	}
 }
 
+// On a short disk each job makes room first; its output says nothing of it.
+func TestAShortDiskAddsNothingToAJobsOutput(t *testing.T) {
+	f := newFleet(t)
+	at := f.onSmallDisk("m1", "1g")
+	f.addMachine("m1")
+	fill(t, filepath.Join(at, "not-takts"), at, 13)
+	for i := range 4 {
+		out, errOut, code := f.takt("run", "--cores", "1", "--mem", "64M", "--no-cache", "--isolation", "native", "--feature", hostFeature(), "--", "echo hello")
+		if code != 0 || out != "hello\n" {
+			t.Errorf("job %d: exit %d, stdout %q\nstderr: %s", i, code, out, errOut)
+		}
+	}
+	if !strings.Contains(f.tail(), "takt: removed the checkout of job ") {
+		t.Errorf("the worker's log says nothing of what it removed:\n%s", f.tail())
+	}
+}
+
 // fill writes path until pct percent of the disk at dir are free.
 func fill(t *testing.T, path, dir string, pct uint64) {
 	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)

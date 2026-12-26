@@ -14,6 +14,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"takt.now/takt/internal/joblog"
 )
 
 // A Windows worker runs a job natively, whether it is a Windows machine
@@ -69,7 +71,7 @@ func runNativeWindowsJob(ctx context.Context, req ExecRequest, out io.Writer) Ex
 	if req.PrepareCmd != "" {
 		// Prepare runs first, as cmd.exe runs it; the job runs only if it passes.
 		fmt.Fprintf(out, "takt: preparing: %s\n", req.PrepareCmd)
-		pres := runCapped(ctx, req.wrapper, jobObjectName(req.JobID, req.Attempt)+"-prepare", winCommandLine(req.PrepareCmd), dir, req.Env, memBoundsOf(req), req.Interactive, launch, out)
+		pres := runCapped(ctx, req.wrapper, jobObjectName(req.JobID, req.Attempt)+"-prepare", winCommandLine(req.PrepareCmd), dir, req.Env, memBoundsOf(req), req.Interactive, launch, joblog.Apart(out, out))
 		if pres.ExitCode != 0 || pres.InfraError != "" {
 			if pres.InfraError == "" && pres.FailReason == "" {
 				fmt.Fprintln(out, prepareFailedLine(pres.ExitCode))
@@ -133,13 +135,14 @@ func runCappedProcess(ctx context.Context, name string, cmd *exec.Cmd, mem memBo
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
 		return ExecResult{ExitCode: 1, InfraError: "job object limits: " + err.Error()}
 	}
-	if interactive {
-		// The lowest weight (1 of 9; others run at 5): the job yields the CPU
-		// to the person's apps under contention, and uses it all when idle.
-		rate := struct{ ControlFlags, Weight uint32 }{cpuRateControlEnable | cpuRateControlWeightBased, 1}
-		if _, err := windows.SetInformationJobObject(job, jobObjectCPURateControlInformation, uintptr(unsafe.Pointer(&rate)), uint32(unsafe.Sizeof(rate))); err != nil {
+	low := startsLow(interactive)
+	if low {
+		if err := weighJob(job, true); err != nil {
 			fmt.Fprintf(out, "takt: couldn't weight the job below this machine's apps (%v); it runs at their weight\n", err)
 		}
+	}
+	if now := startsLow(interactive); now != low { // changed before the worker could find the job
+		_ = weighJob(job, now)
 	}
 	capHit := watchMemoryCap(job)
 
@@ -149,7 +152,8 @@ func runCappedProcess(ctx context.Context, name string, cmd *exec.Cmd, mem memBo
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.CreationFlags = windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW | windows.NORMAL_PRIORITY_CLASS
-	w := &lockedWriter{w: out}
+	w := &lockedWriter{w: joblog.Own(out)}
+	out = joblog.WithOwn(out, w)
 	cmd.Stdout, cmd.Stderr = w, w
 	if err := cmd.Start(); err != nil {
 		return ExecResult{ExitCode: 1, InfraError: "start: " + err.Error()}
@@ -185,7 +189,7 @@ func runCappedProcess(ctx context.Context, name string, cmd *exec.Cmd, mem memBo
 	case waitErr = <-done:
 	case g := <-grown:
 		noRoom = g.usedMB
-		mem.growth.say(w, g.usedMB, g.freeMB)
+		mem.growth.say(out, g.usedMB, g.freeMB)
 		_ = windows.TerminateJobObject(job, 1)
 		waitErr = <-done
 	case <-capHit:
@@ -217,7 +221,7 @@ func runCappedProcess(ctx context.Context, name string, cmd *exec.Cmd, mem memBo
 		if res.ExitCode == 0 {
 			res.ExitCode = 1
 		}
-		settleOOMKills(&res, 1, memMB, w)
+		settleOOMKills(&res, 1, memMB, out)
 	}
 	return res
 }

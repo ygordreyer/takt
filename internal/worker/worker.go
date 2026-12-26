@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"takt.now/takt/internal/forward"
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/paths"
 	"takt.now/takt/internal/registry"
@@ -323,12 +324,14 @@ func RunExec(ctx context.Context, req ExecRequest, out io.Writer) ExecResult {
 	}
 	if req.PrepareCmd != "" && wrappedOut != nil {
 		watch := &prepareWatch{w: wrappedOut}
-		return watch.verdict(runExec(ctx, req, watch))
+		return watch.verdict(runExec(ctx, req, joblog.Notes(watch)))
 	}
-	return runExec(ctx, req, wrappedOut)
+	return runExec(ctx, req, joblog.Notes(wrappedOut))
 }
 
-// runExec is RunExec once the secrets are open: it picks the runner.
+// runExec is RunExec once the secrets are open: it picks the runner. What a
+// runner writes to wrappedOut is Takt's word in the job's log, marked as
+// such; only the job's command writes to joblog.Own of it.
 func runExec(ctx context.Context, req ExecRequest, wrappedOut io.Writer) ExecResult {
 	// Windows' own idle timer never sleeps a machine while it runs a job,
 	// whatever kind: native, in a VM, a container in WSL, or --here. A

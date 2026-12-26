@@ -27,6 +27,7 @@ import (
 
 	"takt.now/takt/internal/container"
 	"takt.now/takt/internal/filelock"
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/paths"
 	"takt.now/takt/internal/registry"
@@ -816,7 +817,8 @@ func jobShares(req ExecRequest) []string {
 // mounted at its own path, the job's memory cap and CPU weight, its compose
 // sidecars, and warm cache volumes.
 func runInContainer(ctx context.Context, req ExecRequest, repoRoot string, out io.Writer) ExecResult {
-	out = shareWriter(out) // the OOM watch writes to it too
+	jobOut := shareWriter(joblog.Own(out)) // the OOM watch writes to it too
+	out = joblog.WithOwn(out, jobOut)
 	if req.TimeoutSec > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutSec)*time.Second)
@@ -1141,7 +1143,7 @@ func runInContainer(ctx context.Context, req ExecRequest, repoRoot string, out i
 // output (the disk the job's log is on is full), while the container runs on:
 // its job is then waited for without its log. The error is docker start's.
 func runToExit(id string, out io.Writer) error {
-	err := dockerStream(context.Background(), out, "start", "-a", id)
+	err := dockerStream(context.Background(), joblog.Own(out), "start", "-a", id)
 	if err == nil {
 		return nil
 	}

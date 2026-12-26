@@ -20,14 +20,14 @@ import (
 // machine with 4 or fewer) and 4 GB unbooked for them, and runs jobs there at the
 // lowest CPU and IO priority. The scheduler books the new headroom from its
 // next tick, and the machine's worker applies the new priority at once, to
-// the jobs already running there too.
-func (c *Coordinator) SetInteractive(name string, on bool, from string) error {
+// the jobs already running there too. said is what came of that, a line each.
+func (c *Coordinator) SetInteractive(name string, on bool, from string) (said []string, err error) {
 	m, ok, err := c.store.GetMachine(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !ok {
-		return fmt.Errorf("no machine named %q", name)
+		return nil, fmt.Errorf("no machine named %q", name)
 	}
 	if m.InteractiveMode() != on || m.Interactive == nil {
 		state := "off"
@@ -41,11 +41,10 @@ func (c *Coordinator) SetInteractive(name string, on bool, from string) error {
 	}
 	m.Interactive = &on
 	if err := c.store.UpdateMachine(m); err != nil {
-		return err
+		return nil, err
 	}
 	c.triggerTick()
-	c.applyInteractive(name)
-	return nil
+	return c.applyInteractive(name), nil
 }
 
 // SetInteractiveKeep sets what Interactive mode keeps on a machine for the
@@ -111,18 +110,19 @@ func (c *Coordinator) SetInteractiveKeep(name string, cores, memMB *int, from st
 var InteractiveApplyTimeout = 20 * time.Second
 
 // applyInteractive tells name's worker its Interactive mode, so it lowers or raises
-// the slices its jobs run in right away, and records what it applied. A
+// its running jobs right away, records what it applied, and returns what the
+// worker said of it, or why it couldn't be told. A
 // machine that isn't connected gets it when it connects again; until then
 // its worker keeps the mode it last applied, and jobs it starts take the
 // mode they were sent with.
-func (c *Coordinator) applyInteractive(name string) {
+func (c *Coordinator) applyInteractive(name string) []string {
 	value, _ := c.interactiveSends.LoadOrStore(name, &sync.Mutex{})
 	mu := value.(*sync.Mutex)
 	mu.Lock()
 	defer mu.Unlock()
 	m, ok, _ := c.store.GetMachine(name)
 	if !ok || m.EphemeralJob != "" {
-		return // a Windows job's own VM has no settings
+		return nil // a Windows job's own VM has no settings
 	}
 	on := m.InteractiveMode()
 	ctx, cancel := context.WithTimeout(context.Background(), InteractiveApplyTimeout)
@@ -131,30 +131,36 @@ func (c *Coordinator) applyInteractive(name string) {
 	if fn == nil {
 		fn = c.applyInteractiveOn
 	}
-	if err := fn(ctx, m, on); err != nil {
-		if !errors.Is(err, errNotConnected) {
-			fmt.Fprintf(os.Stderr, "takt: %s Interactive mode: %v\n", name, err)
-		}
-		return
+	said, err := fn(ctx, m, on)
+	if errors.Is(err, errNotConnected) {
+		return []string{name + " isn't connected: the jobs running there change once it is"}
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "takt: %s Interactive mode: %v\n", name, err)
+		return []string{fmt.Sprintf("the jobs running there may not have changed: %v", err)}
+	}
+	if len(said) == 0 {
+		said = []string{"the jobs running there keep their priority: the Takt on " + name + " is too old to change it"}
 	}
 	// Read it again: a probe or another setting may have changed it meanwhile.
 	cur, ok, _ := c.store.GetMachine(name)
 	if !ok || cur.InteractiveMode() != on {
-		return // changed again; that change applies its own
+		return said // changed again; that change applies its own
 	}
 	if cur.InteractiveApplied != nil && *cur.InteractiveApplied == on {
-		return
+		return said
 	}
 	cur.InteractiveApplied = &on
 	_ = c.store.UpdateMachine(cur)
+	return said
 }
 
 var errNotConnected = errors.New("not connected")
 
 // applyInteractiveOn applies Interactive mode on m, over its link.
-func (c *Coordinator) applyInteractiveOn(ctx context.Context, m model.Machine, on bool) error {
+func (c *Coordinator) applyInteractiveOn(ctx context.Context, m model.Machine, on bool) ([]string, error) {
 	if c.hub == nil || !c.hub.Connected(m.Name) {
-		return errNotConnected
+		return nil, errNotConnected
 	}
 	state := "off"
 	if on {
@@ -164,10 +170,10 @@ func (c *Coordinator) applyInteractiveOn(ctx context.Context, m model.Machine, o
 	// Older workers accept the same arguments and ignore the optional body.
 	keep := strings.NewReader(strconv.Itoa(m.InteractiveKeepMemMB))
 	if err := c.hub.Call(ctx, m.Name, []string{"interactive", state}, keep, nil, &applied); err != nil {
-		return err
+		return nil, err
 	}
 	for _, l := range applied {
 		fmt.Fprintf(os.Stderr, "takt: %s Interactive mode: %s\n", m.Name, l)
 	}
-	return nil
+	return applied, nil
 }

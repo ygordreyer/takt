@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/paths"
 )
@@ -635,7 +636,7 @@ func runInWindowsVM(ctx context.Context, img winImage, jobsDir string, req ExecR
 	fmt.Fprintf(out, "takt: running in a Windows VM (%d cores, %s)\n", cores, formatMemCap(mem))
 
 	runStart := time.Now()
-	code, err := winRun(ctx, cl, `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\takt\job.ps1`, nil, out)
+	code, err := winRun(ctx, cl, `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\takt\job.ps1`, nil, joblog.Own(out))
 	res := ExecResult{ExitCode: code, PrepareSec: prepSec, RunSec: time.Since(runStart).Seconds()}
 	if ctx.Err() == context.DeadlineExceeded {
 		return ExecResult{ExitCode: 124, InfraError: "timeout", PrepareSec: prepSec}

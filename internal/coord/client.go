@@ -21,6 +21,7 @@ import (
 
 	"takt.now/takt/internal/filelock"
 	"takt.now/takt/internal/gitship"
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/scratch"
@@ -640,9 +641,15 @@ func (c *Client) Wake(ctx context.Context, name string) (time.Duration, error) {
 	return time.Duration(out.TookSec * float64(time.Second)), err
 }
 
-// SetInteractive turns a machine's Interactive mode on or off.
-func (c *Client) SetInteractive(ctx context.Context, name string, on bool) error {
-	return c.doJSON(ctx, "POST", "/machines/"+url.PathEscape(name)+"/settings", map[string]bool{"interactive": on}, nil)
+// SetInteractive turns a machine's Interactive mode on or off, and says what
+// came of it for the jobs running there, a line each (none: the coordinator
+// is too old to say).
+func (c *Client) SetInteractive(ctx context.Context, name string, on bool) ([]string, error) {
+	var out struct {
+		Said []string `json:"interactive_said"`
+	}
+	err := c.doJSON(ctx, "POST", "/machines/"+url.PathEscape(name)+"/settings", map[string]bool{"interactive": on}, &out)
+	return out.Said, err
 }
 
 // SetCapability turns one of what a machine runs on or off: windows_vms,
@@ -766,15 +773,24 @@ func (c *Client) CancelDrain(ctx context.Context) error {
 	return c.doJSON(ctx, "POST", "/drain/cancel", nil, nil)
 }
 
+// Logs is a job's whole log as a person reads it: its output, and what
+// Takt said of it.
 func (c *Client) Logs(ctx context.Context, jobID string) (string, error) {
+	log, err := c.MarkedLogs(ctx, jobID)
+	return joblog.Plain(log), err
+}
+
+// MarkedLogs is a job's log with Takt's own lines marked (joblog.Split
+// takes them out of the job's output).
+func (c *Client) MarkedLogs(ctx context.Context, jobID string) (string, error) {
 	var b strings.Builder
 	err := c.StreamLogs(ctx, jobID, &b)
 	return b.String(), err
 }
 
-// StreamLogs copies a job's log to w as the coordinator sends it.
+// StreamLogs copies a job's marked log to w as the coordinator sends it.
 func (c *Client) StreamLogs(ctx context.Context, jobID string, w io.Writer) error {
-	req, err := c.newRequest(ctx, "GET", "/jobs/"+url.PathEscape(jobID)+"/logs", nil)
+	req, err := c.newRequest(ctx, "GET", "/jobs/"+url.PathEscape(jobID)+"/logs?marks=1", nil)
 	if err != nil {
 		return err
 	}

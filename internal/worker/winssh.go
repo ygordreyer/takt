@@ -25,6 +25,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"takt.now/takt/internal/gitship"
+	"takt.now/takt/internal/joblog"
 )
 
 // Takt talks to its Windows VMs over SSH: the image's OpenSSH Server, on a
@@ -373,13 +374,20 @@ func winJobScript(env, repos []string, sub, prepare, cmdline string) string {
 	}
 	if prepare != "" {
 		fmt.Fprintf(&b, "$env:TAKT_PREPARE = %s\n", psQuote(prepare))
+		fmt.Fprintf(&b, "[Console]::Write(%s)\n", psMark(joblog.PrepareStart))
 		b.WriteString("cmd.exe --% /d /s /c \"%TAKT_PREPARE%\"\n")
 		b.WriteString("if ($LASTEXITCODE -ne 0) { Write-Output \"takt: prepare failed (exit $LASTEXITCODE)\"; exit $LASTEXITCODE }\n")
+		fmt.Fprintf(&b, "[Console]::Write(%s)\n", psMark(joblog.PrepareEnd))
 	}
 	fmt.Fprintf(&b, "$env:TAKT_COMMAND = %s\n", psQuote(cmdline))
 	b.WriteString("cmd.exe --% /d /s /c \"%TAKT_COMMAND%\"\n")
 	b.WriteString("exit $LASTEXITCODE\n")
 	return b.String()
+}
+
+// psMark is one of joblog's marks in PowerShell.
+func psMark(mark string) string {
+	return "'" + strings.ReplaceAll(mark, "\x1b", "' + [char]27 + '") + "'"
 }
 
 // artifactRoot is a directory to list for artifact patterns, and how deep.

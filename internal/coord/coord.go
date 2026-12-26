@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/link"
 	"takt.now/takt/internal/power"
 	"takt.now/takt/internal/registry"
@@ -59,7 +60,7 @@ type Config struct {
 	// ReapFn replaces the sweep of one machine (test hook).
 	ReapFn func(ctx context.Context, m model.Machine, keep []string, grace time.Duration) ([]string, error)
 	// InteractiveFn replaces applying Interactive mode on a machine's worker (test hook).
-	InteractiveFn func(ctx context.Context, m model.Machine, on bool) error
+	InteractiveFn func(ctx context.Context, m model.Machine, on bool) ([]string, error)
 	// CapabilitiesFn replaces telling a machine's worker its settings (test hook).
 	CapabilitiesFn func(ctx context.Context, m model.Machine, caps worker.Capabilities) error
 }
@@ -139,7 +140,7 @@ type Coordinator struct {
 	stopWinVMFn     func(host model.Machine, jobID string, attempt int) // tests replace destroying a Windows job's VM
 	waiters         map[string][]chan model.Job
 	sealedSecrets   map[string]map[string]string
-	interactiveFn   func(ctx context.Context, m model.Machine, on bool) error // tests replace applying Interactive mode on a machine
+	interactiveFn   func(ctx context.Context, m model.Machine, on bool) ([]string, error) // tests replace applying Interactive mode on a machine
 	capabilitiesFn  func(ctx context.Context, m model.Machine, caps worker.Capabilities) error
 	draining        bool
 	pairs           pairings // machines asking to join through the installer (pair.go)
@@ -1186,12 +1187,16 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		logFlags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
 		_ = os.WriteFile(attachOffsetPath(j.LogPath), []byte("0"), 0o600)
 	}
-	logFile, err := os.OpenFile(j.LogPath, logFlags, 0o600)
+	file, err := os.OpenFile(j.LogPath, logFlags, 0o600)
 	if err != nil {
 		c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, "create log: "+err.Error(), "infra", m)
 		return
 	}
-	defer logFile.Close()
+	defer file.Close()
+	if j.Attempt() > 0 {
+		_, _ = file.WriteString(joblog.PrepareEnd) // the last run may have been killed in its prepare step
+	}
+	logFile := joblog.Notes(file) // what is said here is Takt's, not the job's
 
 	c.mu.Lock()
 	var sealed string
@@ -1314,7 +1319,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		_, _ = fmt.Fprintf(logFile, "takt: canary: this job runs with takt %s\n", j.Canary)
 	}
 
-	if sched.InWindowsVM(m, j) && c.runWindowsVMJob(ctx, j, m, req, capMem, logFile) {
+	if sched.InWindowsVM(m, j) && c.runWindowsVMJob(ctx, j, m, req, capMem, logFile, file.Close) {
 		return // ran on a worker of its own in its VM; else the host's SSH runner takes it
 	}
 
@@ -1364,7 +1369,7 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 	if len(j.Seats) > 0 {
 		_ = c.store.SeatAcked(j.ID, j.Attempt())
 	}
-	_ = logFile.Close()
+	_ = file.Close()
 	c.attachAndFinish(j, m, 0, capMem)
 }
 
@@ -1521,18 +1526,19 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		go c.watchStart(ctx, j, m)
 	}
 
-	logFile, err := os.OpenFile(j.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	file, err := os.OpenFile(j.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		if !c.isStopping() {
 			c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, "open log: "+err.Error(), "infra", m)
 		}
 		return
 	}
-	defer logFile.Close()
+	defer file.Close()
+	logFile := joblog.Notes(file)
 
 	var res worker.ExecResult
 	for {
-		cw := &countingWriter{w: logFile, base: offset, path: attachOffsetPath(j.LogPath)}
+		cw := &countingWriter{w: file, base: offset, path: attachOffsetPath(j.LogPath)}
 		res = c.remoteFor(m).AttachJob(ctx, j.ID, j.Attempt(), offset, cw)
 		offset += cw.n
 		// A dropped link (the worker restarting to update, a network blip)
@@ -1569,7 +1575,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 	c.letGo(j, m)
 }
 
-func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m model.Machine, res worker.ExecResult, capMem int, logFile *os.File) {
+func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m model.Machine, res worker.ExecResult, capMem int, logFile io.Writer) {
 	if c.isStopping() {
 		return
 	}
@@ -2420,11 +2426,12 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			from += " on " + asker
 		}
 		var err error
+		answer := map[string]any{"machine": r.PathValue("name")}
 		if in.AutoSleep != nil {
 			err = c.SetAutoSleep(r.PathValue("name"), *in.AutoSleep, from)
 		}
 		if in.Interactive != nil && err == nil {
-			err = c.SetInteractive(r.PathValue("name"), *in.Interactive, from)
+			answer["interactive_said"], err = c.SetInteractive(r.PathValue("name"), *in.Interactive, from)
 		}
 		if in.Submit != nil && err == nil {
 			err = c.SetSubmit(r.PathValue("name"), *in.Submit, from)
@@ -2443,7 +2450,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 				err = c.SetCapabilityFrom(r.PathValue("name"), key, *on, from)
 			}
 		}
-		writeJSON(w, map[string]string{"machine": r.PathValue("name")}, err)
+		writeJSON(w, answer, err)
 	}))
 	mux.HandleFunc("DELETE /machines/{name}", withVersion(admin(func(w http.ResponseWriter, r *http.Request) {
 		err := c.RemoveMachine(r.PathValue("name"))
@@ -2550,6 +2557,12 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			return
 		}
 		defer f.Close()
+		if r.URL.Query().Get("marks") == "" { // a client that knows of none
+			all := joblog.NewSplitter(w, w)
+			_, _ = io.Copy(all, f)
+			_ = all.Flush()
+			return
+		}
 		_, _ = io.Copy(w, f)
 	})))
 	c.addForwardRoutes(mux, withVersion)

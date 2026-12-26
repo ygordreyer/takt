@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/model"
 )
 
@@ -157,7 +158,7 @@ func (c *Coordinator) requeue(jobID string, m model.Machine, note string, stopWa
 			}
 		}
 		if f, err := os.OpenFile(j.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-			_, _ = fmt.Fprintf(f, "\ntakt: %s\n", note)
+			_, _ = fmt.Fprintf(joblog.Notes(f), "\ntakt: %s\n", note)
 			_ = f.Close()
 		}
 		_ = os.Remove(attachOffsetPath(j.LogPath))

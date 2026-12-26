@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/launchd"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/paths"
@@ -124,7 +125,7 @@ func runContainerInLinuxVM(ctx context.Context, req ExecRequest, repoRoot string
 	var result bytes.Buffer
 	tail := &tailBuffer{max: 4096}
 	cmd.Stdout = &result
-	cmd.Stderr = io.MultiWriter(out, tail)
+	cmd.Stderr = io.MultiWriter(joblog.Own(out), tail)
 	err := cmd.Run()
 	var res ExecResult
 	if json.Unmarshal(result.Bytes(), &res) == nil {
@@ -137,7 +138,7 @@ func runContainerInLinuxVM(ctx context.Context, req ExecRequest, repoRoot string
 	if err != nil {
 		msg = err.Error()
 	}
-	return ExecResult{ExitCode: 1, InfraError: "Linux VM: " + msg + ": " + strings.TrimSpace(lastLines(tail.String(), 3))}
+	return ExecResult{ExitCode: 1, InfraError: "Linux VM: " + msg + ": " + strings.TrimSpace(lastLines(joblog.Plain(tail.String()), 3))}
 }
 
 // ensureLinuxVMRunning creates the VM once, boots it if it's down, and makes
@@ -661,7 +662,7 @@ func runVMContainer() int {
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(t)*time.Second)
 		defer cancel()
 	}
-	res := runVMJob(ctx, vr, os.Stderr)
+	res := runVMJob(ctx, vr, joblog.Notes(os.Stderr))
 	_ = json.NewEncoder(os.Stdout).Encode(res)
 	return 0
 }

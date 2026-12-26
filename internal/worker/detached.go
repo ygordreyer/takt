@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/paths"
 )
 
@@ -68,7 +69,9 @@ func StartDetached(req ExecRequest) error {
 	if err != nil {
 		return err
 	}
-	_, _ = f.WriteString(portNotes(notes))
+	if len(notes) > 0 {
+		_, _ = io.WriteString(joblog.Notes(f), portNotes(notes))
+	}
 	_ = f.Close()
 	exe, err := workerExecutable()
 	if req.CanaryVersion != "" {

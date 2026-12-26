@@ -218,14 +218,15 @@ func (c *Coordinator) WebHandler() http.Handler {
 			http.Error(w, `{"error":"on or off?"}`, http.StatusBadRequest)
 			return
 		}
-		if err := c.SetInteractive(req.Machine, *req.On, "the dashboard ("+r.RemoteAddr+")"); err != nil {
+		said, err := c.SetInteractive(req.Machine, *req.On, "the dashboard ("+r.RemoteAddr+")")
+		if err != nil {
 			conflict(w, err)
 			return
 		}
 		// applied is what the machine's worker applied to its running jobs
 		// (null: not yet, as for a machine that isn't connected).
 		m, _, _ := c.store.GetMachine(req.Machine)
-		writeJSON(w, map[string]any{"machine": req.Machine, "interactive": *req.On, "applied": m.InteractiveApplied}, nil)
+		writeJSON(w, map[string]any{"machine": req.Machine, "interactive": *req.On, "applied": m.InteractiveApplied, "said": said}, nil)
 	})
 	// The same as takt machine set <m> --windows, --macos or --linux-vm on|off:
 	// one of what the machine runs besides containers, from its menu.

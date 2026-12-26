@@ -132,7 +132,7 @@ func TestLogsUntilReturnsAtTheLine(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		add("Puma starting\n* Listening on http://0.0.0.0:3000\n")
 	}()
-	res, err := client.LogsUntil(ctx, j.ID, regexp.MustCompile(`Listening on`), nil)
+	res, err := client.LogsUntil(ctx, j.ID, regexp.MustCompile(`Listening on`), nil, nil)
 	if err != nil || !res.Matched || res.Line != "* Listening on http://0.0.0.0:3000" || res.WasOver != model.StateRunning {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -145,12 +145,12 @@ func TestLogsUntilReturnsAtTheLine(t *testing.T) {
 		add("error: port taken")
 		endJob(t, c, j, model.StateFailed, 1)
 	}()
-	res, err = client.LogsUntil(ctx, j.ID, regexp.MustCompile(`ready in \d+ms`), nil)
+	res, err = client.LogsUntil(ctx, j.ID, regexp.MustCompile(`ready in \d+ms`), nil, nil)
 	if err != nil || res.Matched {
 		t.Fatalf("ended first: %+v %v", res, err)
 	}
 	// the last line, without a newline, counts too
-	res, err = client.LogsUntil(ctx, j.ID, regexp.MustCompile(`^error: port`), nil)
+	res, err = client.LogsUntil(ctx, j.ID, regexp.MustCompile(`^error: port`), nil, nil)
 	if err != nil || !res.Matched || res.Line != "error: port taken" || res.WasOver != model.StateFailed {
 		t.Fatalf("last line: %+v %v", res, err)
 	}

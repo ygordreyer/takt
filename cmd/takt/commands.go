@@ -257,7 +257,7 @@ var commands = []*command{
 		name: "run", group: "Jobs", passthrough: true,
 		summary: "Run a command as a job and wait for it",
 		about:   "Run a command as a Takt job and wait for it.",
-		details: "Takt ships your Git working tree, including uncommitted changes. Portable jobs use the project image or an offline Linux MXC sandbox. macOS and Windows jobs use MXC or a VM. Local execution requires --here. The log streams here. When the job ends, takt run prints what it used and exits with the command's exit code. When the job waits on something only a person can change, such as a machine with Run jobs here off, and nothing prints to a terminal, it stops waiting after 30 seconds: it says why and exits 75, and the job stays queued. A job with --rerun before-start or never is taken out of the queue instead, so exit 75 means it never started and never will; if Takt can't confirm that, it exits 76. For such a job Ctrl+C and SIGTERM say whether it had started." +
+		details: "Takt ships your Git working tree, including uncommitted changes. Portable jobs use the project image or an offline Linux MXC sandbox. macOS and Windows jobs use MXC or a VM. Local execution requires --here. The job's output, its error output included, goes to stdout as the job wrote it. What Takt says, such as an image it builds, and what the project's prepare step prints go to stderr. When the job ends, takt run prints what it used and exits with the command's exit code. When the job waits on something only a person can change, such as a machine with Run jobs here off, and nothing prints to a terminal, it stops waiting after 30 seconds: it says why and exits 75, and the job stays queued. A job with --rerun before-start or never is taken out of the queue instead, so exit 75 means it never started and never will; if Takt can't confirm that, it exits 76. For such a job Ctrl+C and SIGTERM say whether it had started." +
 			"\n\nThe job's ID comes first, on stderr: \"takt: job ID queued\". takt wait ID waits for it from anywhere. With --detach, takt run prints \"ID STATE\" on stdout and returns at once." +
 			"\n\nA single word that names a job in the project's takt.yml runs that job. Anything else runs as a command." +
 			"\n\nIf the session that ran takt run goes away, Takt cancels its job; from another computer that takes a minute, and with --rerun always (the default) a job that already runs finishes. While that computer sleeps or is off the network its jobs go on, for 30 minutes unless takt fleet set --caller-lease says otherwise. A --detach job keeps running on its own." +
@@ -295,7 +295,7 @@ var commands = []*command{
 		name: "logs", group: "Jobs",
 		summary: "Print or follow a job's log",
 		about:   "Print a job's log, follow it, or wait for a line in it.",
-		details: "Plain takt logs prints the log so far. --follow prints it as the job writes it and exits with the job's code when it ends." +
+		details: "Plain takt logs prints the log so far: the job's output on stdout, and what Takt said of it on stderr. --follow prints it as the job writes it and exits with the job's code when it ends." +
 			"\n\n--until waits for a line partway through a running job, such as a dev server's ready line. It prints the first line that matches and exits 0, while the job runs on. If the job ends first, it says how the job ended, prints the end of its log, and exits 1. Use it instead of a loop of takt logs and sleep.",
 		examples: []string{
 			"takt logs 20261203-142210-8c1f3a2e",

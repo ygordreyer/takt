@@ -161,14 +161,21 @@ func newFleet(t *testing.T, names ...string) *fleet {
 	f := &fleet{t: t, dir: dir, linkAddr: l.Addr().String(), machines: map[string]*machine{}, hits: map[string]int{}}
 	_ = l.Close()
 	t.Cleanup(f.close)
+	// Another program on this computer may still call the port's last owner.
+	ours := fmt.Sprintf("/%x/", time.Now().UnixNano())
 	f.counter = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		who, ok := strings.CutPrefix(r.URL.Path, ours)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
 		f.mu.Lock()
-		who := strings.TrimPrefix(r.URL.Path, "/")
 		f.hits[who]++
 		f.order = append(f.order, who)
 		f.mu.Unlock()
 		_, _ = io.WriteString(w, "ok\n")
 	}))
+	f.counter.URL += strings.TrimSuffix(ours, "/")
 	if f.log, err = os.Create(filepath.Join(dir, "log")); err != nil {
 		t.Fatal(err)
 	}

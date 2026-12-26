@@ -128,11 +128,16 @@ func (r remote) RevokeLaunch(ctx context.Context, jobID string, attempt int) (wo
 	return res, err
 }
 
-func (r remote) ReapJobs(ctx context.Context, keep []string, grace time.Duration, owner string) (worker.ReapResult, error) {
-	body, _ := json.Marshal(worker.ReapRequest{Keep: keep, GraceSec: int(grace.Seconds()), Owner: owner})
+func (r remote) ReapJobs(ctx context.Context, keep, running []string, grace time.Duration, owner string) (worker.ReapResult, error) {
+	body, _ := json.Marshal(worker.ReapRequest{Keep: keep, Running: running, GraceSec: int(grace.Seconds()), Owner: owner})
 	var res worker.ReapResult
 	err := r.hub.Call(ctx, r.name, []string{"reap"}, bytes.NewReader(body), nil, &res)
 	return res, err
+}
+
+// LetGo tells the worker that nothing of a job's attempt is wanted any more.
+func (r remote) LetGo(ctx context.Context, jobID string, attempt int) error {
+	return r.hub.Call(ctx, r.name, []string{"let-go", jobID, strconv.Itoa(attempt)}, nil, nil, nil)
 }
 
 // ReceiveBundle fetches a snapshot bundle into the worker's mirror of repoID.

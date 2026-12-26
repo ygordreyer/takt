@@ -24,10 +24,13 @@ import (
 // One rule: anything past its age rule, and anything orphaned, goes on
 // every pass whatever the free space. When a disk is under pressure (less
 // than keepFreePercent of it free, or Takt's own files over maxTaktPercent
-// of it), everything else of Takt's goes too, least recently used first
-// whatever its kind, until the disk is back within budget. Nothing a
-// running job uses and nothing used in the last recentlyUsed is ever
-// touched, under pressure or not, and nothing that isn't Takt's, with one
+// of it), everything else of Takt's goes too: first the checkouts of finished
+// jobs the coordinator let go of (letgo.go), however new, then the rest,
+// least recently used first whatever its kind, until the disk is back within
+// budget. Nothing a running job uses is ever touched, nor the result of a job
+// the coordinator hasn't fetched yet. Something used in the last recentlyUsed
+// stays too, except a project's cache when no job could start otherwise and
+// none runs. Nothing goes that isn't Takt's, with one
 // exception: Docker's build cache, which Takt's builds share with
 // everyone else's on the machine, goes by the same order when the disk is
 // short of free space (not merely over Takt's share, which it isn't part
@@ -91,8 +94,8 @@ const (
 	// (an old Tart image, the Windows image once Windows VMs are off) goes
 	// after this long unused. Images the settings need always stay.
 	vmImageMaxAge = 30 * 24 * time.Hour
-	// checkoutMaxAge: a job's checkout goes this long after the job ended
-	// (its artifacts went back as it ended).
+	// checkoutMaxAge: a job's checkout goes this long after the job ended,
+	// once the coordinator let go of it.
 	checkoutMaxAge = 24 * time.Hour
 	// mirrorMaxAge: a repository's mirror that took no snapshot and no
 	// checkout this long goes (rebuilding one ships the repository's whole
@@ -111,8 +114,9 @@ const (
 	// on goes this long after it was made: a day, since it takes no disk
 	// and a long job may make one before it uses it.
 	networkGrace = 24 * time.Hour
-	// recentlyUsed protects anything used this recently, even under
-	// pressure: a job that is starting may be about to use it. What a
+	// recentlyUsed protects what was used this recently, even under
+	// pressure (tidyItem's spent and young say what it doesn't): a job that
+	// is starting may be about to use it. What a
 	// running job uses is protected by its mounts and locks, however old.
 	recentlyUsed = 10 * time.Minute
 	// reportFreedOver: a pass that frees more than this tells the
@@ -192,6 +196,12 @@ type tidyItem struct {
 	// shared: it isn't only Takt's (Docker's build cache), so it goes only
 	// when its disk is short of free space, not for Takt's share.
 	shared bool
+	// spent: a finished job left it and nobody needs it any more, so it goes
+	// before what could still be of use.
+	spent bool
+	// young: used within recentlyUsed, so it goes only when its disk is so
+	// short that no job could start.
+	young  bool
 	bytes  uint64 // its size when known, else 0
 	remove func(context.Context) error
 	// trim, when set, takes the place of remove: it removes part of the
@@ -207,6 +217,9 @@ var errInUse = errors.New("in use")
 func (it tidyItem) due() bool {
 	if it.expired {
 		return true
+	}
+	if it.young {
+		return it.disk.below(leastFreePercent())
 	}
 	if it.shared {
 		return it.disk.short()
@@ -303,8 +316,9 @@ func (r tidyReport) message(machine string) string {
 // checkouts have), at most this many times.
 const maxTidyRounds = 3
 
-// runTidy lists every step's items and goes through them all least
-// recently used first, whatever their kind. Expired items always go; the
+// runTidy lists every step's items and goes through them all, those
+// finished jobs left first, then least recently used first, whatever their
+// kind. Expired items always go; the
 // others only while their disk is under pressure, so the pass stops
 // evicting once the disk is back within budget.
 func runTidy(ctx context.Context, steps []tidyStep, log io.Writer) tidyReport {
@@ -320,7 +334,12 @@ func runTidy(ctx context.Context, steps []tidyStep, log io.Writer) tidyReport {
 				items = append(items, it)
 			}
 		}
-		sort.SliceStable(items, func(i, j int) bool { return items[i].used.Before(items[j].used) })
+		sort.SliceStable(items, func(i, j int) bool {
+			if items[i].spent != items[j].spent {
+				return items[i].spent
+			}
+			return items[i].used.Before(items[j].used)
+		})
 		removed := false
 		for _, it := range items {
 			if ctx.Err() != nil {

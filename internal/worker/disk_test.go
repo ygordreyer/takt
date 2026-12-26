@@ -493,6 +493,7 @@ func TestAFullDiskGetsBackWithinBudgetFromWhatIsTakts(t *testing.T) {
 		rec := filepath.Join(jobs, id+"-r0")
 		_ = os.MkdirAll(rec, 0o755)
 		if !running {
+			_ = os.WriteFile(filepath.Join(rec, letGoFile), nil, 0o600)
 			_ = os.WriteFile(filepath.Join(rec, "result.json"), []byte(`{"exit_code":0}`), 0o600)
 			at(filepath.Join(rec, "result.json"), ended)
 		}
@@ -541,27 +542,25 @@ func TestAFullDiskGetsBackWithinBudgetFromWhatIsTakts(t *testing.T) {
 	if d.refresh(); d.short() {
 		t.Fatalf("still short: %d of %d units free\n%s", d.free/unit, d.size/unit, log.String())
 	}
-	// Least recently used first: the idle mirror (3 days), the canary build
-	// (a day), the checkout of a job that ended 2.5 hours ago; then the disk
-	// is back within budget.
-	for _, p := range []string{oldMirror, filepath.Join(canary, "takt-0.1.0+abc"), endedLib} {
+	// The checkouts of finished jobs first, though the idle mirror (3 days)
+	// and the canary build (a day) are older; then the disk is back within
+	// budget.
+	canaryBuild := filepath.Join(canary, "takt-0.1.0+abc")
+	for _, p := range []string{endedLib, ended} {
 		if !gone(p) {
 			t.Errorf("%s stayed\n%s", p, log.String())
 		}
 	}
-	for _, p := range []string{busyTarget, idleTarget, mountedTarget, freshTarget, ended, running, appMirror, libMirror, notTakts} {
+	for _, p := range []string{busyTarget, idleTarget, mountedTarget, freshTarget, running, appMirror, libMirror, oldMirror, canaryBuild, notTakts} {
 		if gone(p) {
 			t.Errorf("%s went, with the disk back within budget\n%s", p, log.String())
 		}
 	}
-	if !rep.Pressure || rep.Freed[tidyMirrors] == 0 || rep.Freed[tidyCheckouts] == 0 {
+	if !rep.Pressure || rep.Freed[tidyCheckouts] == 0 {
 		t.Errorf("report %+v", rep)
 	}
 	if got := unknownDirs(root); !slices.Equal(got, []string{"pg-data"}) {
 		t.Errorf("not Takt's: %v", got)
-	}
-	if !slices.Contains(f.removed, "build cache 168h0m0s") {
-		t.Errorf("the shared build cache unused for a week wasn't pruned on a short disk: %v", f.removed)
 	}
 
 	// Under pressure that won't let up, everything of Takt's goes but what
@@ -571,7 +570,10 @@ func TestAFullDiskGetsBackWithinBudgetFromWhatIsTakts(t *testing.T) {
 	keepFreePercent = 99
 	log.Reset()
 	runTidy(context.Background(), e.steps(), &log)
-	for _, p := range []string{busyTarget, idleTarget, ended, libMirror} {
+	if !slices.Contains(f.removed, "build cache 168h0m0s") {
+		t.Errorf("the shared build cache unused for a week wasn't pruned on a short disk: %v", f.removed)
+	}
+	for _, p := range []string{busyTarget, idleTarget, oldMirror, canaryBuild, libMirror} {
 		if !gone(p) {
 			t.Errorf("under pressure %s stayed\n%s", p, log.String())
 		}

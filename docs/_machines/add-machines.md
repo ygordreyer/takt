@@ -83,7 +83,7 @@ Everything Takt keeps can be rebuilt, and Takt removes it again:
 
 | What | Removed after | Except |
 | :--- | :--- | :--- |
-| Job checkouts | 1 day after the job | |
+| Job checkouts | 1 day after the job | one whose result the coordinator hasn't fetched yet stays up to 7 days |
 | Project images and canary builds | 7 days unused | |
 | Project caches and repository mirrors | 14 days unused | |
 | VM images a machine no longer needs | 30 days | |
@@ -95,7 +95,7 @@ Cargo never removes what it built, so a target dir keeps growing. Takt doesn't p
 
 A canceled job can leave a checkout without a final result. Takt checks for a live runner and container mounts before reclaiming it. A live retry protects the whole checkout. If the runner never recorded a process ID, Takt waits up to a week before treating the attempt as abandoned.
 
-Takt aims to keep at least 15% of each disk it writes to free and its own removable files under a quarter of it. When a disk falls short, the worker tidies at once (it looks every 5 minutes, and before each job) and removes whatever of Takt's was used least recently, whatever kind it is, until the disk is back within budget. Nothing a running job uses goes, and nothing used in the last 10 minutes. Docker's build cache, which other builds on the machine share, goes in the same order, but only to free space.
+Takt aims to keep at least 15% of each disk it writes to free and its own removable files under a quarter of it. When a disk falls short, the worker tidies at once (as soon as it sees it, and before each job). First go the checkouts of finished jobs whose results the coordinator has, oldest first and however new. Then goes whatever else of Takt's was used least recently, whatever kind it is, until the disk is back within budget. Nothing a running or starting job uses goes, and no result that wasn't fetched yet. What was used in the last 10 minutes stays too, with one exception: with less than 10% free and no other job on the machine, a project's cache goes however new, since no job could start otherwise. Docker's build cache, which other builds on the machine share, goes in the same order, but only to free space.
 
 Takt never touches Docker images or volumes that aren't its own, nor folders in its cache dir that aren't its own: the event log names those when a disk stays short. A machine with less than 10% of its disk free takes no new job until it has more. A Mac's Linux VM stops at 5% of its own disk. `TAKT_CACHE_DIR` moves the cache to a bigger disk.
 

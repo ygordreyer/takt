@@ -469,7 +469,7 @@ func (c *Coordinator) reapMachine(m model.Machine, keep []string) {
 		reaped, err = c.reapFn(ctx, m, keep, ReapGrace)
 	default:
 		var res worker.ReapResult
-		res, err = c.remoteFor(m).ReapJobs(ctx, keep, ReapGrace, c.id)
+		res, err = c.remoteFor(m).ReapJobs(ctx, keep, c.runningAttempts(), ReapGrace, c.id)
 		reaped = res.Reaped
 	}
 	if err == nil && len(reaped) > 0 {
@@ -1566,6 +1566,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		return
 	}
 	c.completeJobExecution(ctx, j, m, res, capMem, logFile)
+	c.letGo(j, m)
 }
 
 func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m model.Machine, res worker.ExecResult, capMem int, logFile *os.File) {

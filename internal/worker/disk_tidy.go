@@ -50,40 +50,46 @@ func lockFile(path string) func() {
 	return unlock
 }
 
-// checkoutItems: each job's checkout of its snapshot (worktrees/<repo>/<job>)
-// and its attempts' runtime directories (their log and result). Nothing
-// reads them once the job has ended and its artifacts went back, so a
-// checkout goes checkoutMaxAge after the job ended and a runtime directory
-// jobRecordMaxAge after, sooner under pressure, least recently used first.
-// Never while an attempt of the job runs, nor within recentlyUsed of its end.
-func (e *tidyEnv) checkoutItems(ctx context.Context) []tidyItem {
-	type job struct {
-		ended   time.Time // when its last attempt wrote its result
-		running bool
-		dirs    []string // its attempts' runtime directories
-	}
-	jobs := map[string]*job{}
+// jobRecord is what the runtime directories of a job's attempts say.
+type jobRecord struct {
+	ended     time.Time // when its last attempt wrote its result
+	running   bool
+	unfetched bool     // the coordinator hasn't let go of an attempt with a result
+	letGo     bool     // the coordinator let go of all of them
+	dirs      []string // its attempts' runtime directories
+	live      []string // those of attempts that run, or may
+}
+
+// jobRecords reads the runtime directories of the attempts of job only, or of all.
+func (e *tidyEnv) jobRecords(only string) (map[string]*jobRecord, error) {
+	jobs := map[string]*jobRecord{}
 	attempts, err := os.ReadDir(e.jobs)
 	if err != nil && !os.IsNotExist(err) {
-		return nil // Never mistake unreadable records for orphaned checkouts.
+		return nil, err
 	}
 	for _, a := range attempts {
 		id, attempt, ok := splitAttemptKey(a.Name())
+		if only != "" && id != only {
+			continue
+		}
 		info, err := a.Info()
 		if !ok || err != nil || !a.IsDir() {
 			continue
 		}
 		j := jobs[id]
 		if j == nil {
-			j = &job{}
+			j = &jobRecord{letGo: true}
 			jobs[id] = j
 		}
 		dir := filepath.Join(e.jobs, a.Name())
 		j.dirs = append(j.dirs, dir)
+		letGo, running := isLetGo(dir), false
+		j.letGo = j.letGo && letGo
 		if res, err := os.Stat(filepath.Join(dir, "result.json")); err == nil {
 			j.ended = latest(j.ended, res.ModTime())
+			j.unfetched = j.unfetched || !letGo
 		} else if !os.IsNotExist(err) {
-			j.running = true
+			running = true
 		} else {
 			// Cancellation can stop the runner before it writes a result.
 			// A missing pid is ambiguous during startup. Keep that case for
@@ -92,19 +98,42 @@ func (e *tidyEnv) checkoutItems(ctx context.Context) []tidyItem {
 			if log, err := os.Stat(filepath.Join(dir, "output.log")); err == nil {
 				used = latest(used, log.ModTime())
 			} else if !os.IsNotExist(err) {
-				j.running = true
+				running = true
 			}
-			if e.now.Sub(used) < recentlyUsed || (readPIDFile(dir) <= 0 && e.now.Sub(used) < jobRecordMaxAge) ||
+			pid := readPIDFile(dir)
+			if (e.now.Sub(used) < recentlyUsed && !(letGo && pid > 0)) || (pid <= 0 && e.now.Sub(used) < jobRecordMaxAge) ||
 				checkoutRunnerAlive(dir, id, attempt) {
-				j.running = true
+				running = true
 			}
 			j.ended = latest(j.ended, used)
 		}
+		if running {
+			j.running = true
+			j.live = append(j.live, dir)
+		}
+	}
+	return jobs, nil
+}
+
+// checkoutItems: each job's checkout of its snapshot (worktrees/<repo>/<job>)
+// and its attempts' runtime directories (their log and result). Nothing
+// reads them once the coordinator let go of the job, so a checkout goes
+// checkoutMaxAge after the job ended and a runtime directory jobRecordMaxAge
+// after. Under pressure they go sooner: the checkouts before anything else
+// and however new, oldest first. Until the coordinator let go both stay for
+// jobRecordMaxAge, and while an attempt of the job runs they always do.
+func (e *tidyEnv) checkoutItems(ctx context.Context) []tidyItem {
+	jobs, err := e.jobRecords("")
+	if err != nil {
+		return nil // Never mistake unreadable records for orphaned checkouts.
 	}
 
 	var out []tidyItem
-	add := func(path, what string, used time.Time, maxAge time.Duration) {
+	add := func(path, what string, used time.Time, maxAge time.Duration, j *jobRecord) {
 		if e.now.Sub(used) < recentlyUsed {
+			return
+		}
+		if j != nil && j.unfetched && e.now.Sub(used) <= jobRecordMaxAge {
 			return
 		}
 		out = append(out, tidyItem{path: path, what: what, kind: tidyCheckouts, disk: e.cacheDisk, used: used,
@@ -147,7 +176,17 @@ func (e *tidyEnv) checkoutItems(ctx context.Context) []tidyItem {
 				}
 				used = latest(used, j.ended)
 			}
-			add(filepath.Join(repo, c.Name()), "the checkout of job "+c.Name(), used, checkoutMaxAge)
+			path, what := filepath.Join(repo, c.Name()), "the checkout of job "+c.Name()
+			if j != nil && j.letGo {
+				id := sanitizeUnit(c.Name())
+				out = append(out, tidyItem{path: path, what: what, kind: tidyCheckouts, disk: e.cacheDisk, used: used, spent: true,
+					expired: e.now.Sub(used) > checkoutMaxAge,
+					remove: func(ctx context.Context) error {
+						return e.takeAway(ctx, path, func() bool { return e.letGoOf(id) })
+					}})
+				continue
+			}
+			add(path, what, used, checkoutMaxAge, j)
 		}
 	}
 	for id, j := range jobs {
@@ -155,7 +194,7 @@ func (e *tidyEnv) checkoutItems(ctx context.Context) []tidyItem {
 			continue
 		}
 		for _, dir := range j.dirs {
-			add(dir, "the record of job "+id+" ("+filepath.Base(dir)+")", j.ended, jobRecordMaxAge)
+			add(dir, "the record of job "+id+" ("+filepath.Base(dir)+")", j.ended, jobRecordMaxAge, j)
 		}
 	}
 	return out
@@ -417,14 +456,16 @@ func (e *tidyEnv) liveMounts(ctx context.Context) ([]dContainer, map[string]bool
 
 // cacheItems: each project's caches in the cache dir, and the volumes its
 // image declares. Unused for projectCacheMaxAge they go; under pressure
-// the least recently used go first. A cargo target dir over its cap
-// (cargoTargetCap) goes whole once no job holds it.
+// the least recently used go first. One used within recentlyUsed goes only
+// when no job could start otherwise and no other job runs or starts. A cargo
+// target dir over its cap (cargoTargetCap) goes whole once no job holds it.
 func (e *tidyEnv) cacheItems(ctx context.Context) []tidyItem {
 	ctrs, mounted, err := e.liveMounts(ctx)
 	if err != nil {
 		return nil
 	}
 	var out []tidyItem
+	takeYoung := e.cacheDisk.below(leastFreePercent()) && e.noOtherJob()
 	projectUse := map[string]time.Time{}
 	projects, _ := os.ReadDir(filepath.Join(e.root, "cache"))
 	for _, p := range projects {
@@ -457,10 +498,14 @@ func (e *tidyEnv) cacheItems(ctx context.Context) []tidyItem {
 			path := filepath.Join(dir, en.Name())
 			used := info.ModTime()
 			projectUse[p.Name()] = latest(projectUse[p.Name()], used)
-			if inUse(path, mounted) || e.now.Sub(used) < recentlyUsed {
+			young := e.now.Sub(used) < recentlyUsed
+			if inUse(path, mounted) || young && !takeYoung {
 				continue
 			}
 			remove := func(ctx context.Context) error { return removeCache(ctx, path) }
+			if young {
+				remove = func(ctx context.Context) error { return e.takeAway(ctx, path, e.noOtherJob) }
+			}
 			what, overCap := path, false
 			isTarget, spare := isCargoTarget(en.Name())
 			if isTarget {
@@ -480,11 +525,14 @@ func (e *tidyEnv) cacheItems(ctx context.Context) []tidyItem {
 						return errInUse // a job holds it
 					}
 					defer unlock()
+					if young {
+						return e.takeAway(ctx, path, e.noOtherJob)
+					}
 					return removeCache(ctx, path)
 				}
 			}
-			out = append(out, tidyItem{path: path, what: what, kind: tidyCaches, disk: e.cacheDisk, used: used,
-				expired: overCap || e.now.Sub(used) > projectCacheMaxAge || (spare && e.now.Sub(used) > cargoSpareMaxAge), remove: remove})
+			out = append(out, tidyItem{path: path, what: what, kind: tidyCaches, disk: e.cacheDisk, used: used, young: young,
+				expired: !young && overCap || e.now.Sub(used) > projectCacheMaxAge || (spare && e.now.Sub(used) > cargoSpareMaxAge), remove: remove})
 		}
 	}
 	if e.docker == nil {
@@ -593,6 +641,11 @@ func tidyDisks(ctx context.Context, log io.Writer, measure bool) tidyReport {
 	}
 	unlock := lockFile(filepath.Join(root, ".evict.lock"))
 	defer unlock()
+	return tidyDisksLocked(ctx, root, log, measure)
+}
+
+// tidyDisksLocked is tidyDisks for one that holds the lock.
+func tidyDisksLocked(ctx context.Context, root string, log io.Writer, measure bool) tidyReport {
 	e := newTidyEnv(ctx, root, measure)
 	if e.docker != nil {
 		e.docker = &loggedDocker{dockerOps: e.docker, log: log, said: map[string]bool{}}
@@ -626,16 +679,23 @@ func (e *tidyEnv) disks() []*tidyDisk {
 
 // keepDisksTidy runs a pass every DiskTidyEvery, the first a few minutes
 // after the worker starts, and one at once whenever a look every
-// diskCheckEvery finds a disk short of free space. Only the hourly pass
+// diskCheckEvery, or one asked for (askTidy), finds a disk short of free space. Only the hourly pass
 // measures Takt's share (a walk of the whole cache dir): a short disk is
 // under pressure whatever the share.
 func keepDisksTidy(ctx context.Context) {
 	last := time.Now().Add(diskCheckEvery - DiskTidyEvery) // the first pass a few minutes in
+	var asked time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(diskCheckEvery):
+		case <-tidyAsked:
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Until(asked.Add(tidyAskedEvery))):
+			}
 		}
 		hourly := time.Since(last) >= DiskTidyEvery
 		if !hourly && !disksShort(ctx, keepFreePercent) {
@@ -647,6 +707,8 @@ func keepDisksTidy(ctx context.Context) {
 		pctx, cancel := context.WithTimeout(ctx, 50*time.Minute)
 		tidyAsWorker(pctx, os.Stderr, hourly)
 		cancel()
+		leftNeed.Store(need(workDisk(ctx)))
+		asked = time.Now()
 	}
 }
 
@@ -705,7 +767,7 @@ func tidyBeforeJob(out io.Writer) string {
 	if !disksShort(ctx, keepFreePercent) {
 		return ""
 	}
-	rep := tidyDisks(ctx, out, false)
+	rep := tidyIfShort(ctx, out)
 	reportTidy(ctx, tidyMachineName(), rep)
 	least := leastFreePercent()
 	if !disksShort(ctx, least) {

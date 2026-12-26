@@ -88,6 +88,7 @@ func RunDetached(dir string) int {
 		return 1
 	}
 	_ = os.WriteFile(filepath.Join(dir, "pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+	passJobStart(dir)
 	raw, err := os.ReadFile(filepath.Join(dir, "req.json"))
 	if err != nil {
 		writeResultFile(dir, ExecResult{ExitCode: 1, InfraError: "read req.json: " + err.Error()})

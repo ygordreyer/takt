@@ -433,6 +433,11 @@ func runContainerJob(ctx context.Context, req ExecRequest, out io.Writer) ExecRe
 		// Windows checks the job out in its WSL distro, on the distro's disk.
 		return runContainerInWSL(ctx, req, out)
 	}
+	if runtime.GOOS == "linux" { // the checkout needs room before the image does
+		if why := tidyBeforeJob(out); why != "" {
+			return req.withoutRoom(why)
+		}
+	}
 	_, repoRoot, objects, err := checkoutJob("", req, req.RemoteGitURL, true, out)
 	if err != nil {
 		return ExecResult{ExitCode: 1, InfraError: "git checkout: " + err.Error()}

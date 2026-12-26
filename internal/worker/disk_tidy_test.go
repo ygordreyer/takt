@@ -56,6 +56,7 @@ func TestJobCheckoutsGoOnceTheJobEndedAndAged(t *testing.T) {
 			res := filepath.Join(record, "result.json")
 			_ = os.WriteFile(res, []byte(`{"exit_code":0}`), 0o600)
 			at(res, age)
+			_ = os.WriteFile(filepath.Join(record, letGoFile), nil, 0o600)
 		}
 		at(dir, 2*day) // made when the job started
 		at(record, age)
@@ -90,7 +91,10 @@ func TestJobCheckoutsGoOnceTheJobEndedAndAged(t *testing.T) {
 			t.Errorf("%s: listed %v, expired %v; want expired %v", p, ok, e, expired)
 		}
 	}
-	for _, kept := range []string{justEnded, running, runningRecord} {
+	if e, ok := got[what(justEnded)]; !ok || e {
+		t.Errorf("the checkout of the job that just ended: listed %v, expired %v; want only under pressure", ok, e)
+	}
+	for _, kept := range []string{running, runningRecord} {
 		if _, ok := got[what(kept)]; ok {
 			t.Errorf("listed %s, which must stay", what(kept))
 		}

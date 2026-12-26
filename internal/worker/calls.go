@@ -46,6 +46,7 @@ func Calls(name string) map[string]link.Command {
 		// settings again instead of reusing a recent reading.
 		"probe": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
 			m := Probe(name, len(args) == 1 && args[0] == "fresh")
+			noteWorkDisk(m.WorkDisk)
 			m.CPUCheck = cpuCheckNow()
 			m.Readiness = append(m.Readiness, cpuNotes(m)...)
 			return m, nil
@@ -162,7 +163,24 @@ func Calls(name string) map[string]link.Command {
 			for _, k := range req.Keep {
 				keep[k] = true
 			}
-			return Reap(keep, time.Duration(req.GraceSec)*time.Second, req.Owner), nil
+			grace := time.Duration(req.GraceSec) * time.Second
+			res := Reap(keep, grace, req.Owner)
+			if req.Running != nil {
+				letGoAllBut(req.Running, grace, req.Owner)
+			}
+			return res, nil
+		},
+		// let-go <job> <attempt>: the coordinator has what it wants of the
+		// attempt, so what it left may go when the disk is short.
+		"let-go": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
+			if len(args) != 2 {
+				return nil, errArgs
+			}
+			attempt, err := strconv.Atoi(args[1])
+			if err != nil {
+				return nil, errArgs
+			}
+			return nil, LetGo(args[0], attempt)
 		},
 		// receive-bundle <repo>: fetch the snapshot bundle on stdin.
 		"receive-bundle": func(_ context.Context, args []string, in io.Reader, _ io.Writer) (any, error) {
@@ -281,11 +299,12 @@ func Calls(name string) map[string]link.Command {
 	return calls
 }
 
-// ReapRequest is what the coordinator sends to reap: the attempts it still
-// runs ("<job>-r<attempt>"), the age under which attempts are spared, and
-// the coordinator's id.
+// ReapRequest is what the coordinator sends to reap: the attempts to leave
+// alone ("<job>-r<attempt>"), those of them it still runs (nil when it can't
+// say), the age under which attempts are spared, and the coordinator's id.
 type ReapRequest struct {
 	Keep     []string `json:"keep"`
+	Running  []string `json:"running"`
 	GraceSec int      `json:"grace_sec"`
 	Owner    string   `json:"owner"`
 }

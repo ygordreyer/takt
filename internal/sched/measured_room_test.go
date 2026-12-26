@@ -37,13 +37,13 @@ func TestMeasuredRoomStartsAJobTheLimitsWouldRefuse(t *testing.T) {
 	n := EffectiveNeeds(j, nil)
 
 	u := UsageOf([]model.Machine{m}, running, nil, now)["big"]
-	if r := refuseNow(m, u, j, n); r != (Refusal{}) {
+	if r := refuseNow(m, u, j, n, time.Now()); r != (Refusal{}) {
 		t.Fatalf("measured room refused it: %s", r)
 	}
 	old := m
 	old.MemMeasured = false
 	uOld := UsageOf([]model.Machine{old}, running, nil, now)["big"]
-	if r := refuseNow(old, uOld, j, n); r == (Refusal{}) {
+	if r := refuseNow(old, uOld, j, n, time.Now()); r == (Refusal{}) {
 		t.Fatal("the limits were expected to refuse it")
 	}
 }
@@ -96,7 +96,7 @@ func TestMeasuredRoomRefusesWhenThePersonUsesTheMemory(t *testing.T) {
 	m := measuredMachine(6*1024, 4*1024, map[string]int{"a": 4 * 1024}) // 6 GB free, jobs hold 4
 	j := model.Job{ID: "new", Kind: "new", Needs: model.Needs{Cores: 1, MemMB: 8192}}
 	u := UsageOf([]model.Machine{m}, running, nil, now)["big"]
-	r := refuseNow(m, u, j, EffectiveNeeds(j, nil))
+	r := refuseNow(m, u, j, EffectiveNeeds(j, nil), time.Now())
 	if !r.Busy || !strings.Contains(r.State, "of the memory for jobs free") {
 		t.Fatalf("want a wait for the jobs' memory, got %+v", r)
 	}

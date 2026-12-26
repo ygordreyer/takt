@@ -23,23 +23,23 @@ func TestNativeAdmissionUsesMeasuredRoomAndFallsBackForMissingSamples(t *testing
 			usage := func(m model.Machine) Usage {
 				return UsageOf([]model.Machine{m}, []model.Job{running}, nil, now)[m.Name]
 			}
-			if r := refuseNow(m, usage(m), next, need); r != (Refusal{}) {
+			if r := refuseNow(m, usage(m), next, need, time.Now()); r != (Refusal{}) {
 				t.Fatalf("the observed jobs leave enough room: %+v", r)
 			}
 
 			highCPU := m
 			highCPU.CPUUsePct = 82
-			if r := refuseNow(highCPU, usage(highCPU), next, need); !strings.Contains(r.State, "CPU") {
+			if r := refuseNow(highCPU, usage(highCPU), next, need, time.Now()); !strings.Contains(r.State, "CPU") {
 				t.Fatalf("accepted a job with no measured CPU room: %+v", r)
 			}
 			noSample := m
 			noSample.JobsMemMB = nil
-			if r := refuseNow(noSample, usage(noSample), next, need); !strings.Contains(r.State, "unreserved") {
+			if r := refuseNow(noSample, usage(noSample), next, need, time.Now()); !strings.Contains(r.State, "unreserved") {
 				t.Fatalf("missing memory sample released a reservation: %+v", r)
 			}
 			usageWithVM := usage(m)
 			usageWithVM.Jobs++
-			if r := refuseNow(m, usageWithVM, next, need); !strings.Contains(r.State, "unreserved") {
+			if r := refuseNow(m, usageWithVM, next, need, time.Now()); !strings.Contains(r.State, "unreserved") {
 				t.Fatalf("mixed native and VM use did not keep its reservations: %+v", r)
 			}
 		})

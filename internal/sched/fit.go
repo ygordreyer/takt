@@ -70,6 +70,8 @@ type Usage struct {
 	// settling are jobs that started within CPUSettle: the machine's CPU
 	// pressure doesn't show their load yet.
 	settling int
+	// newest is how long ago the last of the jobs there started.
+	newest time.Duration
 }
 
 // add is u with j placed on m, holding n with cores of its cores. A job
@@ -84,6 +86,7 @@ func (u Usage) add(m model.Machine, j model.Job, n model.Needs, cores int) Usage
 		u.nativeCushionMB = max(u.nativeCushionMB, s)
 	}
 	u.GPUCushionMB += gpuMeasuredNeedMB(m, n)
+	u.newest = 0
 	return u
 }
 
@@ -217,6 +220,9 @@ func UsageOf(machines []model.Machine, running []model.Job, history map[string]m
 		if !r.StartedAt.IsZero() && age < CPUSettle {
 			u.settling++
 		}
+		if u.Jobs == 1 || age < u.newest {
+			u.newest = age
+		}
 		used[r.Machine] = u
 	}
 	return used
@@ -241,7 +247,7 @@ func Refuse(m model.Machine, u Usage, j model.Job, n model.Needs, now time.Time)
 		return r
 	}
 	n.Cores = minGrant(n.Cores)
-	return refuseNow(m, u, j, n)
+	return refuseNow(m, u, j, n, now)
 }
 
 // UnsealedFor says why a job with secrets can't run on machine name, which
@@ -263,7 +269,7 @@ func MachineFitsStatic(m model.Machine, j model.Job, n model.Needs, now time.Tim
 
 // MachineFitsNow says whether j, with n.Cores cores, starts on m now.
 func MachineFitsNow(m model.Machine, u Usage, j model.Job, n model.Needs, now time.Time) bool {
-	return refuseStatic(m, j, n, now) == Refusal{} && refuseNow(m, u, j, n) == Refusal{}
+	return refuseStatic(m, j, n, now) == Refusal{} && refuseNow(m, u, j, n, now) == Refusal{}
 }
 
 // minGrant is the fewest cores an elastic grant gives a job that asked for
@@ -491,10 +497,14 @@ const VMDiskGrowingState = "Linux VM is growing its disk"
 // worker frees what is Takt's meanwhile.
 var DiskFullState = fmt.Sprintf("has less than %d%% of its disk free", paths.MinFreePercent)
 
-func refuseNow(m model.Machine, u Usage, j model.Job, n model.Needs) Refusal {
+func refuseNow(m model.Machine, u Usage, j model.Job, n model.Needs, now time.Time) Refusal {
 	n = guessedOn(m, j, n)
 	if why := m.CPUStarved(); why != "" {
 		return Refusal{State: "CPU " + why, Busy: true}
+	}
+	turn := overloadTurn(u, j, now)
+	if r := refuseOverloaded(m, j, turn, now); r != (Refusal{}) {
+		return r
 	}
 	if InDockerVM(m, j) && m.VMDiskGrowing() {
 		return Refusal{State: VMDiskGrowingState, Busy: true}
@@ -514,6 +524,9 @@ func refuseNow(m model.Machine, u Usage, j model.Job, n model.Needs) Refusal {
 		limit := maxCPUUsePct(m)
 		projected := m.CPUUsePct + 100*float64(u.fresh+n.Cores)/float64(m.Cores)
 		fitsCPU = projected <= limit || (u.Jobs == 0 && m.CPUUsePct < limit)
+		if !fitsCPU && turn && othersFillCPU(m) {
+			fitsCPU = true
+		}
 		if !fitsCPU {
 			return Refusal{State: fmt.Sprintf("CPU %.0f%% busy before this job", m.CPUUsePct), Need: fmt.Sprint(n.Cores) + " cores", Busy: true}
 		}

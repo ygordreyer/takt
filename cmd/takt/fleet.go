@@ -161,6 +161,9 @@ func printWithoutRoom(machines []model.MachineStatus) {
 		if why := m.CPUStarved(); why != "" {
 			fmt.Printf("  %s gets no new jobs, which would be %s\n", m.Name, why)
 		}
+		if why, _ := m.CPUOverloaded(); why != "" {
+			fmt.Printf("  %s gets jobs only when no other machine takes them first: it is %s (%s)\n", m.Name, sched.OverloadedState, why)
+		}
 		if m.MemPressure != "" && m.SafetyMemMB > 0 { // counts under the held policy
 			fmt.Printf("  %s gets no new jobs: its system says memory is short (%s)\n", m.Name, m.MemPressure)
 		}

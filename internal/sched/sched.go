@@ -671,11 +671,12 @@ func Plan(snap Snapshot) []Action {
 					candidates = append(candidates, candidate(m, n.Cores))
 				}
 			}
-			if len(candidates) == 0 && n.Cores > 1 {
+			slowed := func(c cand) bool { return slowedBy(c.m, now) > 0 }
+			if n.Cores > 1 && !slices.ContainsFunc(candidates, func(c cand) bool { return !slowed(c) }) {
 				minCores := (n.Cores + 1) / 2
 				for _, m := range pool {
 					freeCores := bookableCores(m) - used[m.Name].Cores
-					if freeCores < minCores || takesKept(m) {
+					if freeCores < minCores || takesKept(m) || len(candidates) > 0 && slowedBy(m, now) > 0 {
 						continue
 					}
 					elastic := n
@@ -685,7 +686,7 @@ func Plan(snap Snapshot) []Action {
 					}
 				}
 			}
-			if len(candidates) > 0 || len(overflow) == 0 {
+			if slices.ContainsFunc(candidates, func(c cand) bool { return !slowed(c) }) || len(overflow) == 0 {
 				break
 			}
 			pool = overflow
@@ -714,7 +715,8 @@ func Plan(snap Snapshot) []Action {
 			continue
 		}
 
-		// 2. Spread: a machine that needn't overcommit, then one that runs
+		// 2. Spread: a machine other work doesn't slow down, or the least
+		// slowed, then one that needn't overcommit, then one that runs
 		// the job without a VM (a Linux machine's own Docker over a Mac's
 		// Linux VM or a Windows machine's WSL 2, a Windows machine over a
 		// Windows VM: no boot, no share of a host held for the VM), then
@@ -729,6 +731,9 @@ func Plan(snap Snapshot) []Action {
 		// the image) goes where the image is ready before anything else.
 		short := len(warm) > 0 && shorterThanABuild(j, snap.History)
 		better := func(a, b cand) bool {
+			if as, bs := slowedBy(a.m, now), slowedBy(b.m, now); as != bs {
+				return as < bs
+			}
 			ao, bo := overcommits(a.m, used[a.m.Name], a.grantedCores), overcommits(b.m, used[b.m.Name], b.grantedCores)
 			if ao != bo {
 				return !ao
@@ -795,14 +800,14 @@ func Plan(snap Snapshot) []Action {
 		// 4. Overcommitting an awake machine while one that fits outright
 		// sleeps: wake that one and hold the job for it, until the wake
 		// deadline passes. A --here job runs here and never waits for it.
-		if !j.Here && (best.m.CommandPower || overcommits(best.m, used[best.m.Name], best.grantedCores)) {
+		if !j.Here && (best.m.CommandPower || slowedBy(best.m, now) > 0 || overcommits(best.m, used[best.m.Name], best.grantedCores)) {
 			if w := wakeFor(snap, j, n, waking, now); w != "" && !machines[w].CommandPower {
 				waking[w] = waking[w].add(machines[w], j, n, n.Cores)
 				actions = append(actions, Action{
 					Kind:    ActionWait,
 					JobID:   j.ID,
 					Machine: w,
-					Reason:  fmt.Sprintf("waking %s (fits without overcommitting %s)", w, best.m.Name),
+					Reason:  fmt.Sprintf("waking %s (%s)", w, whyWake(best.m, now)),
 				})
 				continue
 			}
@@ -838,6 +843,14 @@ func Plan(snap Snapshot) []Action {
 	}
 
 	return actions
+}
+
+// whyWake says what is wrong with m, which is awake and could take the job.
+func whyWake(m model.Machine, now time.Time) string {
+	if slowedBy(m, now) > 0 {
+		return m.Name + " is " + OverloadedState
+	}
+	return "fits without overcommitting " + m.Name
 }
 
 // GPUHoldAfter is how long a job waits for GPU memory before the jobs

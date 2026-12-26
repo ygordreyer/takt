@@ -28,7 +28,7 @@ func TestMeasuredDockerVMStartsByRealUse(t *testing.T) {
 	}
 	// By reservations: 8 GB of limits fill the 8 GB VM.
 	u := UsageOf([]model.Machine{mac}, running, nil, now)["mac"]
-	if r := refuseNow(mac, u, next, n); !strings.Contains(r.State, "Linux VM has") {
+	if r := refuseNow(mac, u, next, n, time.Now()); !strings.Contains(r.State, "Linux VM has") {
 		t.Fatalf("by reservations it should wait for the VM, got %+v", r)
 	}
 	// Measured: the two use 2 GB with their margin, and a third fits.
@@ -37,13 +37,13 @@ func TestMeasuredDockerVMStartsByRealUse(t *testing.T) {
 	if u.VMCountedMB != 990+1210 || u.CountedMB != 0 {
 		t.Fatalf("counted %d in the VM and %d on the host", u.VMCountedMB, u.CountedMB)
 	}
-	if r := refuseNow(mac, u, next, n); r != (Refusal{}) {
+	if r := refuseNow(mac, u, next, n, time.Now()); r != (Refusal{}) {
 		t.Fatalf("a job the VM has room for waits: %+v", r)
 	}
 	// And it still waits once the VM's jobs really fill it.
 	mac.JobsMemMB = map[string]int{"a": 3000, "b": 3200}
 	u = UsageOf([]model.Machine{mac}, running, nil, now)["mac"]
-	if r := refuseNow(mac, u, next, n); !strings.Contains(r.State, "of the memory for jobs free") {
+	if r := refuseNow(mac, u, next, n, time.Now()); !strings.Contains(r.State, "of the memory for jobs free") {
 		t.Fatalf("a full VM took a job: %+v", r)
 	}
 }

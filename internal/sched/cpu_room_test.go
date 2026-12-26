@@ -36,7 +36,7 @@ func TestABusyCPUTakesJobsOneAtATimeWhilePressureIsLow(t *testing.T) {
 	if coresFit(m, Usage{}, n) {
 		t.Fatal("took a job with work already waiting for a CPU")
 	}
-	r := refuseNow(m, Usage{}, model.Job{ID: "j"}, model.Needs{Cores: 4, MemMB: 1})
+	r := refuseNow(m, Usage{}, model.Job{ID: "j"}, model.Needs{Cores: 4, MemMB: 1}, time.Now())
 	if !strings.Contains(r.State, "waits for a CPU") {
 		t.Fatalf("wait reason: %q", r.State)
 	}

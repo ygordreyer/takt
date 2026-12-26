@@ -140,7 +140,16 @@ A job starts by what the machine measures. Up to 85% CPU use a machine simply ta
 
 A macOS or Windows machine running measured native jobs checks host CPU load plus what the arriving job expects to use. It stops admitting new jobs at its normal CPU threshold, with room for a large job to start by itself. With reservations, it admits up to 2x its cores while measured CPU use stays under 85%. If no eligible machine has the requested cores, the job may get an **elastic grant** of at least half.
 
-Neither macOS nor Windows says how long work waits for a CPU: a Mac with hundreds of runnable processes can report a third of its CPU idle while background work waits for minutes. So the worker there times the smallest process there is, every 10 seconds, at the priority jobs get. One that takes 5 seconds or more, or is still waiting after 5, means jobs would starve: no new job starts there until three in a row take less than 2 seconds. There is never more than one, and a stuck one is left waiting. `takt fleet`, `takt status -v`, `takt doctor` and the wait reasons say so: "starved: a tiny process at its jobs' priority has waited 1m29s for processor time".
+Neither macOS nor Windows says how long work waits for a CPU: a Mac with hundreds of runnable processes can report a third of its CPU idle while background work waits for minutes. So the worker there times the smallest process there is, every 10 seconds, at the priority jobs get. While one is still waiting after 5 seconds, jobs would starve, and no new job starts there. There is never more than one, and a stuck one is left waiting. `takt fleet`, `takt status -v`, `takt doctor` and the wait reasons say so: "starved: a tiny process at its jobs' priority has waited 1m29s for processor time".
+
+A tiny process often gets through at once where a job would crawl. So after it the worker runs one that keeps busy, for a second at most and a tenth of a second on an idle machine, and sees how much of a processor it gets. In Interactive mode this matters most: a Mac with Apple silicon then runs jobs on its efficiency cores only, which other work can fill while the machine's CPU use looks low. When the middle one of the last three gets less than 40% of a processor, the machine is **overloaded by other work**, until it is back at 60%. So is one whose last tiny process took 5 seconds, until three take less than 2, and one that hasn't answered for 40 seconds. While Takt's own jobs use half of the cores jobs can get there, the measurement counts as fine: they don't make their machine look overloaded.
+
+- A job goes to any other machine that has room first, also to one it has to wake.
+- With none, it waits up to 3 minutes. The reason reads "overloaded by other work (a job would get about 18% of a processor); a job that has waited 3 minutes starts there anyway".
+- Then the least overloaded machine takes it. Such a machine takes one job every 3 minutes, or the next as soon as none runs there.
+- A job sent to one machine with `--machine` or `--here` goes by the same rule.
+
+Linux machines go by their CPU pressure instead, as above.
 
 **`--cores` is a hint, not a fence.** A test runner or build tool starts a worker per core it sees, so every job gets variables that say how many to start, unless it sets them itself: `TAKT_CORES`, `PARALLEL_WORKERS` (Rails), `OMP_NUM_THREADS`, `CARGO_BUILD_JOBS`, `GOMAXPROCS`, `MAKEFLAGS`, `CMAKE_BUILD_PARALLEL_LEVEL` and `PYTEST_XDIST_AUTO_NUM_WORKERS`. The number is the job's cores, and at least a quarter of the machine's (two at least).
 

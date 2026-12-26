@@ -74,6 +74,7 @@ func TestWaitShortSaysWhyInOneSentence(t *testing.T) {
 		{sched.Refusal{State: "asleep since 14:02; Takt wakes it when work needs it", Busy: true}, "Waits for mac to wake"},
 		{sched.Refusal{State: "has room; starts in a moment", Busy: true}, "Starts on mac in a moment"},
 		{sched.Refusal{State: sched.DiskFullState, Busy: true}, "Waits for disk space on mac"},
+		{sched.Refusal{State: sched.OverloadedState + " (a job would get about 18% of a processor)", Need: "a job that has waited 3 minutes starts there anyway", Busy: true}, "Waits for mac, which other work overloads"},
 		{sched.Refusal{State: "has 16 GB memory in all", Need: "64 GB"}, "Too big for mac: needs 64 GB"},
 	} {
 		if got := oneMachineSentence("mac", c.r, plain.Needs); got != c.want {

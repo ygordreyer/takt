@@ -60,7 +60,7 @@ type Config struct {
 	// ReapFn replaces the sweep of one machine (test hook).
 	ReapFn func(ctx context.Context, m model.Machine, keep []string, grace time.Duration) ([]string, error)
 	// InteractiveFn replaces applying Interactive mode on a machine's worker (test hook).
-	InteractiveFn func(ctx context.Context, m model.Machine, on bool) error
+	InteractiveFn func(ctx context.Context, m model.Machine, on bool) ([]string, error)
 	// CapabilitiesFn replaces telling a machine's worker its settings (test hook).
 	CapabilitiesFn func(ctx context.Context, m model.Machine, caps worker.Capabilities) error
 }
@@ -140,7 +140,7 @@ type Coordinator struct {
 	stopWinVMFn     func(host model.Machine, jobID string, attempt int) // tests replace destroying a Windows job's VM
 	waiters         map[string][]chan model.Job
 	sealedSecrets   map[string]map[string]string
-	interactiveFn   func(ctx context.Context, m model.Machine, on bool) error // tests replace applying Interactive mode on a machine
+	interactiveFn   func(ctx context.Context, m model.Machine, on bool) ([]string, error) // tests replace applying Interactive mode on a machine
 	capabilitiesFn  func(ctx context.Context, m model.Machine, caps worker.Capabilities) error
 	draining        bool
 	pairs           pairings // machines asking to join through the installer (pair.go)
@@ -2426,11 +2426,12 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			from += " on " + asker
 		}
 		var err error
+		answer := map[string]any{"machine": r.PathValue("name")}
 		if in.AutoSleep != nil {
 			err = c.SetAutoSleep(r.PathValue("name"), *in.AutoSleep, from)
 		}
 		if in.Interactive != nil && err == nil {
-			err = c.SetInteractive(r.PathValue("name"), *in.Interactive, from)
+			answer["interactive_said"], err = c.SetInteractive(r.PathValue("name"), *in.Interactive, from)
 		}
 		if in.Submit != nil && err == nil {
 			err = c.SetSubmit(r.PathValue("name"), *in.Submit, from)
@@ -2449,7 +2450,7 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 				err = c.SetCapabilityFrom(r.PathValue("name"), key, *on, from)
 			}
 		}
-		writeJSON(w, map[string]string{"machine": r.PathValue("name")}, err)
+		writeJSON(w, answer, err)
 	}))
 	mux.HandleFunc("DELETE /machines/{name}", withVersion(admin(func(w http.ResponseWriter, r *http.Request) {
 		err := c.RemoveMachine(r.PathValue("name"))

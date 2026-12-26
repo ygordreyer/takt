@@ -135,13 +135,14 @@ func runCappedProcess(ctx context.Context, name string, cmd *exec.Cmd, mem memBo
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
 		return ExecResult{ExitCode: 1, InfraError: "job object limits: " + err.Error()}
 	}
-	if interactive {
-		// The lowest weight (1 of 9; others run at 5): the job yields the CPU
-		// to the person's apps under contention, and uses it all when idle.
-		rate := struct{ ControlFlags, Weight uint32 }{cpuRateControlEnable | cpuRateControlWeightBased, 1}
-		if _, err := windows.SetInformationJobObject(job, jobObjectCPURateControlInformation, uintptr(unsafe.Pointer(&rate)), uint32(unsafe.Sizeof(rate))); err != nil {
+	low := startsLow(interactive)
+	if low {
+		if err := weighJob(job, true); err != nil {
 			fmt.Fprintf(out, "takt: couldn't weight the job below this machine's apps (%v); it runs at their weight\n", err)
 		}
+	}
+	if now := startsLow(interactive); now != low { // changed before the worker could find the job
+		_ = weighJob(job, now)
 	}
 	capHit := watchMemoryCap(job)
 

@@ -64,7 +64,15 @@ A Linux worker tells the coordinator just before its machine sleeps, for any rea
 takt machine set laptop --interactive on
 ```
 
-For a machine someone is using. Takt keeps 2 cores (1 on a machine with 4 or fewer) and 4 GB of memory free for the person, stops starting jobs sooner as its CPU fills, and runs its jobs at the lowest CPU and IO priority. It takes effect at once, for running jobs too. It's on by default on laptops.
+For a machine someone is using. Takt keeps 2 cores (1 on a machine with 4 or fewer) and 4 GB of memory free for the person, stops starting jobs sooner as its CPU fills, and runs its jobs at the lowest CPU and IO priority. It's on by default on laptops.
+
+It takes effect at once, for running jobs too, and the command says what became of them:
+
+- **macOS:** every process of a native job goes to the background state (what `taskpolicy -b` sets) and back.
+- **Windows:** a native job's Job Object gets the lowest CPU weight, and loses it again.
+- **Linux:** the systemd slices the jobs run in get the lowest weights, and theirs back. Without systemd, running jobs get nice 19, which only a privileged user can take back: they keep it until they end.
+
+A job that already runs in a macOS or Windows VM, or in a container on those systems, keeps the priority it started with.
 
 To keep more or less on one machine, here or in its ⋯ menu on the dashboard:
 

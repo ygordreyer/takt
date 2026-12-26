@@ -263,18 +263,12 @@ func killTree(root int, pids []int) {
 
 // plainPriorityArgv is what a plain-process job's command runs under, so it
 // yields to the machine's own apps as a job in takt-jobs.slice does: nice
-// 10, and in Interactive mode nice 19 and, on a Mac, background policy
-// (taskpolicy -b: the efficiency cores, throttled disk and network), so the
-// person at it comes first.
+// 10, and in Interactive mode nice 19, so the person at it comes first. On a
+// Mac it is nice 10 then too, as nobody could take 19 back when the mode is
+// turned off: startLow puts the job in the background instead.
 func plainPriorityArgv(interactive bool) []string {
-	if !interactive {
-		return []string{"nice", "-n", "10"}
+	if interactive && runtime.GOOS != "darwin" {
+		return []string{"nice", "-n", "19"}
 	}
-	argv := []string{"nice", "-n", "19"}
-	if runtime.GOOS == "darwin" {
-		if tp, err := exec.LookPath("taskpolicy"); err == nil {
-			argv = append([]string{tp, "-b"}, argv...)
-		}
-	}
-	return argv
+	return []string{"nice", "-n", "10"}
 }

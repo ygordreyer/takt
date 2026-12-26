@@ -641,9 +641,15 @@ func (c *Client) Wake(ctx context.Context, name string) (time.Duration, error) {
 	return time.Duration(out.TookSec * float64(time.Second)), err
 }
 
-// SetInteractive turns a machine's Interactive mode on or off.
-func (c *Client) SetInteractive(ctx context.Context, name string, on bool) error {
-	return c.doJSON(ctx, "POST", "/machines/"+url.PathEscape(name)+"/settings", map[string]bool{"interactive": on}, nil)
+// SetInteractive turns a machine's Interactive mode on or off, and says what
+// came of it for the jobs running there, a line each (none: the coordinator
+// is too old to say).
+func (c *Client) SetInteractive(ctx context.Context, name string, on bool) ([]string, error) {
+	var out struct {
+		Said []string `json:"interactive_said"`
+	}
+	err := c.doJSON(ctx, "POST", "/machines/"+url.PathEscape(name)+"/settings", map[string]bool{"interactive": on}, &out)
+	return out.Said, err
 }
 
 // SetCapability turns one of what a machine runs on or off: windows_vms,

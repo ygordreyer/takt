@@ -66,7 +66,7 @@ func TestInteractiveModeFromTheDashboardAndFromTheMachineItself(t *testing.T) {
 	cl := NewRemoteClient(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := cl.SetInteractive(ctx, "gpubox", true); err != nil {
+	if _, err := cl.SetInteractive(ctx, "gpubox", true); err != nil {
 		t.Fatalf("gpubox turning on its own Interactive mode: %v", err)
 	}
 	if m, _, _ := c.store.GetMachine("gpubox"); !m.InteractiveMode() {
@@ -76,7 +76,7 @@ func TestInteractiveModeFromTheDashboardAndFromTheMachineItself(t *testing.T) {
 	if err := c.SetSubmit("gpubox", false, "a test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := cl.SetInteractive(ctx, "laptop", true); err == nil || !strings.Contains(err.Error(), "only its own") {
+	if _, err := cl.SetInteractive(ctx, "laptop", true); err == nil || !strings.Contains(err.Error(), "only its own") {
 		t.Fatalf("gpubox turning on the laptop's Interactive mode: %v", err)
 	}
 	if d := desk(); d["laptop"].InteractiveOn || !d["gpubox"].InteractiveOn || d["gpubox"].InteractiveCores != 2 {

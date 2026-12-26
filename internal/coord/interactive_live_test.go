@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,14 +28,14 @@ func TestInteractiveModeIsAppliedLiveOnTheMachine(t *testing.T) {
 	var mu sync.Mutex
 	connected := map[string]bool{"gpubox": true}
 	applied := make(chan call, 8)
-	c, err := New(Config{StateDir: t.TempDir(), InteractiveFn: func(ctx context.Context, m model.Machine, on bool) error {
+	c, err := New(Config{StateDir: t.TempDir(), InteractiveFn: func(ctx context.Context, m model.Machine, on bool) ([]string, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if !connected[m.Name] {
-			return errNotConnected
+			return nil, errNotConnected
 		}
 		applied <- call{m.Name, on}
-		return nil
+		return []string{"2 running jobs changed"}, nil
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -47,8 +48,8 @@ func TestInteractiveModeIsAppliedLiveOnTheMachine(t *testing.T) {
 		return m.InteractiveApplied
 	}
 
-	if err := c.SetInteractive("gpubox", true, "a test"); err != nil {
-		t.Fatal(err)
+	if said, err := c.SetInteractive("gpubox", true, "a test"); err != nil || !slices.Equal(said, []string{"2 running jobs changed"}) {
+		t.Fatalf("%q, %v", said, err)
 	}
 	if a := appliedOn("gpubox"); a == nil || !*a {
 		t.Fatalf("Interactive on wasn't applied on gpubox: %v", a)
@@ -87,8 +88,8 @@ func TestInteractiveModeIsAppliedLiveOnTheMachine(t *testing.T) {
 
 	// The laptop's worker isn't connected: the setting sticks, nothing is
 	// applied, and status says so (interactive_on without interactive_applied).
-	if err := c.SetInteractive("laptop", true, "a test"); err != nil {
-		t.Fatal(err)
+	if said, err := c.SetInteractive("laptop", true, "a test"); err != nil || len(said) != 1 || !strings.Contains(said[0], "laptop isn't connected") {
+		t.Fatalf("%q, %v", said, err)
 	}
 	if a := appliedOn("laptop"); a != nil {
 		t.Fatalf("applied on a machine that isn't connected: %v", *a)

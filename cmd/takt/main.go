@@ -1699,13 +1699,20 @@ func runMachineSet(stateDir string, args []string) {
 		fmt.Printf("takt: auto-sleep %s for %s\n", *auto, name)
 	}
 	if *interactive != "" {
-		if err := client.SetInteractive(context.Background(), name, *interactive == "on"); err != nil {
+		said, err := client.SetInteractive(context.Background(), name, *interactive == "on")
+		if err != nil {
 			fatal(machineErr(name, err))
 		}
+		if len(said) == 0 {
+			said = []string{"the coordinator is too old to say what that changed for the jobs already running"}
+		}
 		if *interactive == "on" {
-			fmt.Printf("takt: %s is in Interactive mode. Takt keeps %s free for you there, and runs its jobs at the lowest priority, including the ones already running.\n", name, keepWords(machine()))
+			fmt.Printf("takt: %s is in Interactive mode. Takt keeps %s free for you there, and starts jobs at the lowest priority.\n", name, keepWords(machine()))
 		} else {
-			fmt.Printf("takt: Interactive mode is off for %s. Its jobs, including the ones already running, run at normal priority and may use all of it.\n", name)
+			fmt.Printf("takt: Interactive mode is off for %s. Jobs start at normal priority there and may use all of it.\n", name)
+		}
+		for _, line := range said {
+			fmt.Println("takt:", line)
 		}
 	}
 	for _, c := range caps {

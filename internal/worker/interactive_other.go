@@ -8,13 +8,10 @@ import (
 	"testing"
 )
 
-// Interactive mode's live weights are Linux's: macOS and Windows run jobs in
-// VMs and keep Interactive mode's cores and memory free, which needs nothing
-// applied on the machine.
+// Interactive mode's slices are Linux's: macOS and Windows lower the jobs'
+// own processes (lowjobs_darwin.go, lowjobs_windows.go).
 
 func interactiveHostSafe() bool { return !testing.Testing() }
-
-func applyInteractiveOS(bool) []string { return nil }
 
 func containerCgroupParent() string { return "" }
 
@@ -26,6 +23,6 @@ func containersNeedSetup() bool { return false }
 
 // RunSetupInteractive is `takt machine setup-interactive`, which only Linux needs.
 func RunSetupInteractive([]string) int {
-	fmt.Fprintln(os.Stderr, "takt machine setup-interactive: only Linux needs it; here Interactive mode keeps its cores and memory free and jobs run in VMs")
+	fmt.Fprintln(os.Stderr, "takt machine setup-interactive: only Linux needs it; here Interactive mode keeps its cores and memory free and lowers its jobs without it")
 	return 0
 }

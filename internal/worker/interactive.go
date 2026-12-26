@@ -247,9 +247,11 @@ func ApplyInteractive(on bool, keepMB int) []string {
 	if !interactiveHostSafe() {
 		return nil // tests never change the host's slices
 	}
+	// Saved first: a job that starts meanwhile goes by it (startLow).
+	saved := saveInteractiveState(on, keepMB)
 	lines := applyInteractiveOS(on)
-	if err := saveInteractiveState(on, keepMB); err != nil {
-		lines = append(lines, "could not keep Interactive settings: "+err.Error())
+	if saved != nil {
+		lines = append(lines, "couldn't keep Interactive settings: "+saved.Error())
 	}
 	return lines
 }

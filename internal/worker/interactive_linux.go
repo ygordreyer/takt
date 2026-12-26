@@ -87,6 +87,11 @@ func applyInteractiveOS(on bool) []string {
 			interactiveSliceMu.Unlock()
 		}
 		lines = append(lines, reniceJobs(on))
+	} else {
+		lines = append(lines, setJobsLow(on).lines(on)...)
+	}
+	if on && containersNeedSetup() {
+		lines = append(lines, "container jobs keep their priority until a one-time setup; run there: "+setupInteractiveFix())
 	}
 	if line := setContainersSlice(on); line != "" {
 		lines = append(lines, line)

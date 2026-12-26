@@ -59,49 +59,134 @@ func words(s string) map[string]bool {
 // to look it up as written, and "" otherwise: a builtin, an assignment, a
 // variable, a substitution or a pattern. It is "" too for a command that
 // goes on without that program (foo || bar, foo; bar): it may be meant to.
+// Quotes and escapes are read as that shell reads them.
 func First(command string, windows bool) string {
 	if goesOn(command, windows) {
 		return ""
 	}
 	s := strings.TrimLeft(command, " \t\r\n")
-	ends, plain := " \t\r\n;&|", "_./+@:,-"
-	if windows {
-		ends, plain = " \t\r\n&|", `_.\+@:-`
+	word, rest, ok := "", "", false
+	if !windows {
+		word, rest, ok = shWord(s)
+	} else if argv, quoted := SplitQuoted(s); quoted {
+		// The worker writes these words again for cmd.exe, and puts one
+		// with a space in double quotes.
+		word = argv[0]
+		ok = cmdCertain(word, strings.Contains(word, " "))
+	} else {
+		word, rest, ok = cmdWord(s)
 	}
-	if quoted, rest, ok := quotedWord(s); ok && (rest == "" || strings.ContainsRune(ends, rune(rest[0]))) {
-		// takt run -- prog args arrives as quoted words. A quoted word is
-		// never a keyword, but may still be a builtin.
-		s = quoted + rest
-	}
-	end := strings.IndexFunc(s, func(r rune) bool { return strings.ContainsRune(ends, r) })
-	if end < 0 {
-		end = len(s)
-	}
-	word := s[:end]
-	for _, r := range word {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(plain, r) {
-			continue
-		}
+	if !ok || word == "" || strings.HasPrefix(word, "-") || strings.HasPrefix(word, "@") {
 		return ""
 	}
-	if word == "" || strings.HasPrefix(word, "-") || strings.HasPrefix(word, "@") {
-		return ""
-	}
-	if after := strings.TrimLeft(s[end:], " \t"); strings.HasPrefix(after, "(") {
+	if strings.HasPrefix(strings.TrimLeft(rest, " \t"), "(") {
 		return "" // a function's definition
 	}
-	if windows {
-		// cd.. and echo. are builtins too.
-		name, _, _ := strings.Cut(strings.ToLower(word), ".")
-		if cmdWords[name] || strings.HasPrefix(word, ":") {
-			return ""
-		}
-		return word
-	}
-	if shWords[word] {
+	if !windows && shWords[word] {
 		return ""
 	}
 	return word
+}
+
+func plain(c byte, also string) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte(also, c) >= 0
+}
+
+// shWord takes the first word of s apart as sh does, and says whether that
+// is certain.
+func shWord(s string) (word, rest string, ok bool) {
+	var b strings.Builder
+	i := 0
+	for ; i < len(s) && strings.IndexByte(" \t\r\n;&|", s[i]) < 0; i++ {
+		switch c := s[i]; {
+		case c == '\'':
+			end := strings.IndexByte(s[i+1:], '\'')
+			if end < 0 {
+				return "", "", false
+			}
+			b.WriteString(s[i+1 : i+1+end])
+			i += end + 1
+		case c == '"':
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '$' || s[i] == '`' {
+					return "", "", false
+				}
+				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte("$`\"\\\n", s[i+1]) >= 0 {
+					i++
+				}
+				b.WriteByte(s[i])
+			}
+			if i >= len(s) {
+				return "", "", false
+			}
+		case c == '\\' && i+1 < len(s):
+			i++
+			b.WriteByte(s[i])
+		case plain(c, "_./+@:,-"):
+			b.WriteByte(c)
+		default:
+			return "", "", false
+		}
+	}
+	word = b.String()
+	// A quoted = may still be an assignment's, and a backslash or a control
+	// character is more likely a misreading than part of a name.
+	return word, s[i:], !strings.ContainsFunc(word, func(r rune) bool { return r < ' ' || r == 0x7f || r == '=' || r == '\\' })
+}
+
+// cmdWord is shWord for cmd.exe, where only double quotes quote and a
+// backslash is part of a path. What ^ escapes isn't certain.
+func cmdWord(s string) (word, rest string, ok bool) {
+	var b strings.Builder
+	i, quotes := 0, false
+	for ; i < len(s) && strings.IndexByte(" \t\r\n&|", s[i]) < 0; i++ {
+		switch c := s[i]; {
+		case c == '"':
+			end := strings.IndexByte(s[i+1:], '"')
+			if end < 0 {
+				return "", "", false
+			}
+			b.WriteString(s[i+1 : i+1+end])
+			i, quotes = i+end+1, true
+		case plain(c, `_.\+@:-`):
+			b.WriteByte(c)
+		default:
+			return "", "", false
+		}
+	}
+	word = b.String()
+	return word, s[i:], cmdCertain(word, quotes)
+}
+
+var (
+	// cmdDrive opens a path on a drive. C:tool and \tool depend on the
+	// current folder and drive.
+	cmdDrive = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+	// cmdOdd is what cmd.exe reads as its own even in quotes, or no file
+	// name can have.
+	cmdOdd = regexp.MustCompile(`[%!"*?<>|\x00-\x1f]|[ .]$`)
+)
+
+// cmdCertain says whether cmd.exe is certain to look word up as a program.
+// Unquoted, a / opens an option.
+func cmdCertain(word string, quoted bool) bool {
+	if cmdOdd.MatchString(word) {
+		return false
+	}
+	path := word
+	if cmdDrive.MatchString(word) {
+		path = word[3:]
+	} else if strings.HasPrefix(word, `\`) && !strings.HasPrefix(word, `\\`) || strings.Contains(word, "/") {
+		return false
+	}
+	if strings.Contains(path, ":") || strings.Contains(path, "/") && !quoted {
+		return false
+	}
+	// cd.. and echo\ and echo. are builtins too.
+	if name := strings.IndexAny(word, ` .\/:+,;=()[]`); name >= 0 {
+		word = word[:name]
+	}
+	return !cmdWords[strings.ToLower(word)]
 }
 
 // goesOn says whether something may follow command's first program when that
@@ -140,13 +225,42 @@ func goesOn(command string, windows bool) bool {
 	return false
 }
 
-// quotedWord takes a leading 'word' apart.
-func quotedWord(s string) (word, rest string, ok bool) {
+// SplitQuoted parses exactly what takt run writes for a command given as
+// several arguments: words in single quotes, separated by one space. A quote
+// in one is closed, escaped and opened again.
+func SplitQuoted(s string) ([]string, bool) {
 	if !strings.HasPrefix(s, "'") {
-		return "", "", false
+		return nil, false
 	}
-	word, rest, ok = strings.Cut(s[1:], "'")
-	return word, rest, ok && word != "" && !strings.ContainsAny(word, " \t\r\n;&|")
+	var words []string
+	var cur strings.Builder
+	i := 0
+	for i < len(s) {
+		if s[i] != '\'' {
+			return nil, false
+		}
+		end := strings.IndexByte(s[i+1:], '\'')
+		if end < 0 {
+			return nil, false
+		}
+		cur.WriteString(s[i+1 : i+1+end])
+		i += end + 2
+		if strings.HasPrefix(s[i:], `\''`) {
+			cur.WriteByte('\'')
+			i += 2 // onto the quote that reopens the word
+			continue
+		}
+		words = append(words, cur.String())
+		cur.Reset()
+		if i == len(s) {
+			return words, true
+		}
+		if s[i] != ' ' {
+			return nil, false
+		}
+		i++
+	}
+	return nil, false
 }
 
 // IsPath says whether name is looked up as a path, not on the search path.

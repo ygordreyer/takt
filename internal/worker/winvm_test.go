@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"takt.now/takt/internal/paths"
+	"takt.now/takt/internal/program"
 	"time"
 )
 
@@ -303,7 +304,7 @@ func TestWindowsCommandLine(t *testing.T) {
 	}
 	// What windows-run (and takt run's client) writes comes back as argv.
 	argv := []string{"echo", "it's", "a b", ""}
-	if got, ok := splitQuotedWords(joinQuotedWords(argv)); !ok || !reflect.DeepEqual(got, argv) {
+	if got, ok := program.SplitQuoted(joinQuotedWords(argv)); !ok || !reflect.DeepEqual(got, argv) {
 		t.Fatalf("%v %v", got, ok)
 	}
 }

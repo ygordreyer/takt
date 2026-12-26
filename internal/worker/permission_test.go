@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -80,6 +81,61 @@ func TestAnOrphanedStartRunsNothing(t *testing.T) {
 	g := launchGate{dir: dir, asks: true}
 	if err := g.await(context.Background(), func() bool { return true }); err == nil {
 		t.Fatal("it went on without its runner")
+	}
+}
+
+// A quoted program is looked up like any other, and one that sh runs is
+// never missing.
+func TestAQuotedProgramIsLookedUp(t *testing.T) {
+	if windowsHost {
+		t.Skip("sh's quotes")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "a bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"my tool", `a"b`, "it's", "$x", "plain", "K=v", `back\slash`} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := []string{"PATH=" + bin + ":/usr/bin:/bin", "BIN=" + bin, "TOOL=plain"}
+	gate := &launchGate{asks: true}
+	runs := func(command string) bool {
+		cmd := exec.Command("/bin/sh", "-c", command)
+		cmd.Dir, cmd.Env = dir, env
+		return cmd.Run() == nil
+	}
+	for _, command := range []string{
+		`"my tool" x`, `'my tool' 'x'`, `my\ tool x`, `my" "tool`, `'a"b'`, `"a\"b"`, `a\"b x`, `'it'\''s' 'x'`, `"it's"`, `"\$x"`, `'$x' x`, `\plain`, `pl"ai"n`,
+		`"` + bin + `/my tool" x`, `'` + bin + `/plain'`, `"` + bin + `"/plain x`, `"a bin/plain"`, `./a\ bin/plain`, `"./a bin/my tool"`,
+		`"$BIN/plain" x`, `"$TOOL"`, `$TOOL x`, "\"`echo plain`\" x", `"$(echo plain)"`, `A="b c" plain`, `"K=v"`, `'back\slash'`, `"back\slash"`, `"cd" /`, `"/no/prog" || plain`, `"/no/prog"; plain`,
+	} {
+		if !runs(command) {
+			t.Errorf("%s: sh doesn't run it", command)
+		}
+		req := ExecRequest{SnapshotRef: "x", Command: command, gate: gate}
+		if name := req.missingProgram(dir, env, false); name != "" {
+			t.Errorf("%s runs, and %q counts as missing", command, name)
+		}
+	}
+	for command, want := range map[string]string{
+		`"/nowhere/prog" x`:      "/nowhere/prog",
+		`'/nowhere/prog' 'x'`:    "/nowhere/prog",
+		`"/no where/prog" x`:     "/no where/prog",
+		`/no\ where/prog x`:      "/no where/prog",
+		`"` + bin + `"/absent x`: bin + "/absent",
+		`"no tool" x`:            "no tool",
+		`"a bin/absent" && x`:    "a bin/absent",
+	} {
+		if runs(command) {
+			t.Errorf("%s: sh runs it", command)
+		}
+		req := ExecRequest{SnapshotRef: "x", Command: command, gate: gate}
+		if name := req.missingProgram(dir, env, false); name != want {
+			t.Errorf("%s: missing %q, want %q", command, name, want)
+		}
 	}
 }
 

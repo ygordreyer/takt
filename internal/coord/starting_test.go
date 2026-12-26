@@ -94,6 +94,41 @@ func TestAMissingProgramSendsTheJobElsewhere(t *testing.T) {
 	}
 }
 
+// Placement reads quotes as the machine's shell does, and asks machines
+// about plain names only.
+func TestAQuotedProgramAtPlacement(t *testing.T) {
+	now := time.Now()
+	lacks := map[string]bool{"ffmpeg": false}
+	for _, tc := range []struct{ os, command, want string }{
+		{"linux", `"ffmpeg" -i x`, "ffmpeg"},
+		{"linux", `'ffmpeg' '-i' 'a b'`, "ffmpeg"},
+		{"linux", `\ffmpeg -i x`, "ffmpeg"},
+		{"windows", `"ffmpeg" -i x`, "ffmpeg"},
+		{"windows", `'ffmpeg' '-i' 'a b'`, "ffmpeg"},
+		{"linux", `"$X" ffmpeg`, ""},
+		{"linux", `A="b" ffmpeg`, ""},
+		{"linux", `"/a b/ffmpeg" x`, ""},
+	} {
+		m := model.Machine{Name: "m1", OS: tc.os, Tools: lacks}
+		if got := m.LacksProgram(model.Job{Command: tc.command}, true, now); got != tc.want {
+			t.Errorf("%s, %s: lacks %q, want %q", tc.os, tc.command, got, tc.want)
+		}
+	}
+
+	c, j, m := onceJob(t, model.RerunNever, &model.Launch{Machine: "m1", Acked: true})
+	c.programMissing(j, m, worker.ExecResult{InfraError: worker.LaunchVoid, MissingProgram: "my tool"}, io.Discard)
+	cur, _, _ := c.store.GetJob(j.ID)
+	at, _, _ := c.store.GetMachine("m1")
+	if _, noted := at.Tools["my tool"]; noted || cur.Missing["m1"].Program != "my tool" {
+		t.Errorf("tools %v, missing %+v", at.Tools, cur.Missing)
+	}
+
+	share := model.Job{Missing: map[string]model.MissingProgram{"m1": {Program: `\\server\a share\x.exe`, At: now}}}
+	if why := programNowhere(nil, share, nil, now); strings.Contains(why, "files that came") {
+		t.Errorf("a share: %s", why)
+	}
+}
+
 func TestWithdrawSaysWhatItKnows(t *testing.T) {
 	acked := &model.Launch{Machine: "m1", Acked: true}
 	for name, tc := range map[string]struct {

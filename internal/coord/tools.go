@@ -168,6 +168,8 @@ func (c *Coordinator) askToolsForLocked(machines []model.Machine, queued []model
 // programMissing sends a job whose program m lacks back to the queue.
 func (c *Coordinator) programMissing(j model.Job, m model.Machine, res worker.ExecResult, logFile io.Writer) {
 	host := c.hostOf(m)
+	// Machines are asked about plain names only.
+	name, _ := program.ToolName(program.ToolFeature + res.MissingProgram)
 	why := fmt.Sprintf("%s isn't on %s, so the job didn't start there", res.MissingProgram, host.Name)
 	c.turnedDown(j, m, why, logFile, func(cur *model.Job) {
 		missing := maps.Clone(cur.Missing)
@@ -176,15 +178,15 @@ func (c *Coordinator) programMissing(j model.Job, m model.Machine, res worker.Ex
 		}
 		missing[host.Name] = model.MissingProgram{Program: res.MissingProgram, At: time.Now(), OwnPath: res.ToolHere}
 		cur.Missing = missing
-		if !res.ToolHere && !program.IsPath(res.MissingProgram) {
-			c.noteToolsLocked(host.Name, map[string]bool{res.MissingProgram: false})
+		if !res.ToolHere && name != "" {
+			c.noteToolsLocked(host.Name, map[string]bool{name: false})
 		}
 	})
-	if !program.IsPath(res.MissingProgram) {
+	if name != "" {
 		go func() { // its probes report the names it was asked
 			ctx, cancel := context.WithTimeout(context.Background(), submitToolsWait)
 			defer cancel()
-			if found, err := c.toolsOf(ctx, host, []string{res.MissingProgram}); err == nil {
+			if found, err := c.toolsOf(ctx, host, []string{name}); err == nil {
 				c.noteTools(host.Name, found)
 			}
 		}()
@@ -213,7 +215,7 @@ func programNowhere(machines []model.Machine, j model.Job, history map[string]mo
 		return ""
 	}
 	for _, miss := range j.Missing {
-		if strings.HasPrefix(miss.Program, ".") || program.IsPath(miss.Program) && !strings.HasPrefix(miss.Program, "/") && !strings.Contains(miss.Program, ":") {
+		if strings.HasPrefix(miss.Program, ".") || program.IsPath(miss.Program) && !strings.HasPrefix(miss.Program, "/") && !strings.HasPrefix(miss.Program, `\\`) && !strings.Contains(miss.Program, ":") {
 			return miss.Program + " isn't among the files that came with this job, so nothing was started. A file that git ignores stays behind"
 		}
 	}

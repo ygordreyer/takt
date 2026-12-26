@@ -307,6 +307,27 @@ func TestAJobGoesWhereItsProgramIs(t *testing.T) {
 	if _, errOut, code = f.takt(args("tknowhere", native...)...); code != 0 || !strings.Contains(errOut, "on m1") {
 		t.Errorf("after it was installed: exit %d: %s", code, errOut)
 	}
+	// Quoted, it is looked up as sh would.
+	if err := os.WriteFile(filepath.Join(bins["m2"], "tk probe"), []byte("#!/bin/sh\n"+f.hit("spaced")+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	one := func(command string) (string, int) {
+		_, errOut, code := f.takt(append(append([]string{"run", "--cores", "1", "--isolation", "native", "--no-cache"}, native...), "--", command)...)
+		return errOut, code
+	}
+	for command, name := range map[string]string{`"/nowhere/prog" x`: "/nowhere/prog", `/no\ where/prog x`: "/no where/prog", `'tk absent' x`: "tk absent"} {
+		if errOut, code := one(command); code != model.ExitNoProgram || !strings.Contains(errOut, name) || !strings.Contains(errOut, "m1") || !strings.Contains(errOut, "m2") {
+			t.Errorf("%s: exit %d: %s", command, code, errOut)
+		}
+	}
+	for _, command := range []string{`"tk probe" x`, `tk\ probe x`} {
+		if errOut, code := one(command); code != 0 || !strings.Contains(errOut, "on m2") {
+			t.Errorf("%s: exit %d: %s", command, code, errOut)
+		}
+	}
+	if errOut, code := one(`"$NOTHING/prog" x`); code != 127 {
+		t.Errorf("a variable: exit %d: %s", code, errOut)
+	}
 	// A command that goes on without it is left alone.
 	if _, errOut, code = f.takt(append(append([]string{"run", "--cores", "1", "--isolation", "native"}, native...), "tkabsent || true")...); code != 0 {
 		t.Errorf("exit %d: %s", code, errOut)

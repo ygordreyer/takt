@@ -4,6 +4,8 @@ import (
 	"io"
 	"strings"
 	"sync"
+
+	"takt.now/takt/internal/program"
 )
 
 // lockedWriter serializes writes from several goroutines.
@@ -24,7 +26,7 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 // (`takt run -- "cargo build && cargo test"`, or over MCP) goes as it is,
 // but for redirects to /dev/null, which become NUL (see nulRedirects).
 func winCommandLine(command string) string {
-	argv, ok := splitQuotedWords(command)
+	argv, ok := program.SplitQuoted(command)
 	if !ok {
 		return nulRedirects(command)
 	}
@@ -80,43 +82,6 @@ func nulRedirects(s string) string {
 		}
 	}
 	return b.String()
-}
-
-// splitQuotedWords parses exactly what joinCommandArgs writes: words in
-// single quotes, separated by one space, with '\” for a quote.
-func splitQuotedWords(s string) ([]string, bool) {
-	if !strings.HasPrefix(s, "'") {
-		return nil, false
-	}
-	var words []string
-	var cur strings.Builder
-	i := 0
-	for i < len(s) {
-		if s[i] != '\'' {
-			return nil, false
-		}
-		end := strings.IndexByte(s[i+1:], '\'')
-		if end < 0 {
-			return nil, false
-		}
-		cur.WriteString(s[i+1 : i+1+end])
-		i += end + 2
-		if strings.HasPrefix(s[i:], `\''`) {
-			cur.WriteByte('\'')
-			i += 2 // onto the quote that reopens the word
-			continue
-		}
-		words = append(words, cur.String())
-		cur.Reset()
-		if i == len(s) {
-			return words, true
-		}
-		if s[i] != ' ' {
-			return nil, false
-		}
-		i++
-	}
-	return nil, false
 }
 
 // winQuoteArg quotes one argument for a Windows command line: the C

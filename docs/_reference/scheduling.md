@@ -66,6 +66,8 @@ A job no machine accepts is refused at submit. A list is changed only from a tru
 
 A command whose program isn't on a machine would end there with the shell's exit code 127. So before a job that runs on the machine itself starts, its worker looks up the program its first command begins with (the `prepare` command, if the project has one), on the job's own search path and in its folder. If it is missing, nothing starts: the job goes back to the queue, saying which program which machine lacks, and keeps off that machine for 15 minutes or until the program is there. Other jobs that begin with the same program keep off it too, until a probe finds it.
 
+Quotes and escaped spaces are read as `sh` reads them, and on Windows as `cmd.exe` does, so `"/opt/my tools/prog" x` is looked up too. A command whose program Takt can't read with certainty just starts: one that begins with an assignment, a variable or a substitution, with a word of the shell's own, or with `^` or `%` on Windows, and one that goes on when the program fails (`prog || other`).
+
 When no machine that could run the job is left, it fails without having started, with exit code 69, so a caller can tell that from a 127 of its own and run the command another way.
 
 Takt looks only when it is certain what the shell would look up. A builtin, a variable, a substitution, a pattern, or a command that may go on without its first program (`foo || bar`, `foo; bar`) starts as it is. So does a job in a container, a VM, a sandbox or a job wrapper (`TAKT_JOB_WRAPPER`), which may bring programs of their own, and a `--here` job.

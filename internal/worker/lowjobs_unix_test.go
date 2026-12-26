@@ -61,39 +61,88 @@ func TestARunningJobGoesLowAndBack(t *testing.T) {
 	}
 }
 
-// A job that starts in Interactive mode is low from the start, what it
-// starts included, and on macOS comes back when the mode is turned off.
+// lowOf is how many of all of the job's processes are low.
+func lowOf(j *leftJob) (low, all int) {
+	job := openLeft(j.dir)
+	if job == nil {
+		return 0, 0
+	}
+	procs, _ := job.look(true)
+	for _, p := range procs {
+		if isLow(p.pid) {
+			low++
+		}
+	}
+	return low, len(procs)
+}
+
+// untilAll waits until all of the job's processes are low, or none is, and
+// have been for longer than macOS takes to lose a change.
+func untilAll(t *testing.T, j *leftJob, on bool) {
+	t.Helper()
+	since := time.Now()
+	for end := time.Now().Add(time.Minute); time.Since(since) < time.Second; time.Sleep(20 * time.Millisecond) {
+		low, all := lowOf(j)
+		if all == 0 || on && low != all || !on && low != 0 {
+			since = time.Now()
+		}
+		if time.Now().After(end) {
+			t.Fatalf("on %v: %d of the job's %d processes are low", on, low, all)
+		}
+	}
+}
+
+// A job that starts in Interactive mode is low from the start and stays so,
+// though its worker hasn't heard of the mode, and on macOS comes back.
 func TestAJobStartsLowInInteractiveMode(t *testing.T) {
 	j := startLeftJob(t, ExecRequest{Command: "sleep 300", MemMB: 256, Interactive: true})
 	t.Cleanup(func() { endJob(j) })
-	lows := func() (n, all int) {
-		job := openLeft(j.dir)
-		if job == nil {
-			return 0, 0
-		}
-		procs, _ := job.look(true)
-		for _, p := range procs {
-			if isLow(p.pid) {
-				n++
-			}
-		}
-		return n, len(procs)
-	}
-	for end := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
-		n, all := lows()
-		if n > 0 && n == all {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatalf("%d of the job's %d processes are low", n, all)
-		}
-	}
+	untilAll(t, j, true)
 	if runtime.GOOS == "darwin" {
-		if got := changePriority(false, true); got.jobs != 1 || got.failed != 0 {
+		if err := saveInteractiveState(false, 0); err != nil { // as the worker does first
+			t.Fatal(err)
+		}
+		if got := setJobsLow(false); got.jobs != 1 || got.failed != 0 {
 			t.Fatalf("off: %+v", got)
 		}
-		if n, all := lows(); n != 0 || all == 0 {
-			t.Fatalf("off: %d of the job's %d processes are low", n, all)
+		untilAll(t, j, false)
+	}
+}
+
+// macOS loses a change made while a process replaces its program. Here the
+// test undoes it: a job that starts low is low again though its worker never
+// heard of the mode, also later, and one that got its priority back keeps it.
+func TestAChangeThatIsLostIsMadeAgain(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only macOS loses a change")
+	}
+	undo := func(j *leftJob, low bool) {
+		t.Helper()
+		procs, _ := openLeft(j.dir).look(true)
+		for _, p := range procs {
+			if err := setLow(p.pid, !low); err != nil || isLow(p.pid) == low {
+				t.Fatalf("couldn't undo it: %v", err)
+			}
 		}
 	}
+	j := startLeftJob(t, ExecRequest{Command: "sleep 300", MemMB: 256, Interactive: true})
+	t.Cleanup(func() { endJob(j) })
+	untilAll(t, j, true)
+	undo(j, true)
+	untilAll(t, j, true)
+	time.Sleep(7 * time.Second) // past the quick looks
+	undo(j, true)
+	untilAll(t, j, true)
+
+	if err := saveInteractiveState(false, 0); err != nil { // as the worker does first
+		t.Fatal(err)
+	}
+	time.Sleep(lowerEvery + time.Second) // the runner heard, and leaves it to the worker
+	if low, _ := lowOf(j); low > 0 {
+		t.Fatal("the runner didn't give the priority back")
+	}
+	undo(j, false)
+	setJobsLow(false)
+	undo(j, false)
+	untilAll(t, j, false)
 }

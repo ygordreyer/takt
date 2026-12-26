@@ -25,6 +25,7 @@ func startsLow(sent bool) bool {
 // lowTally is what a change of the running jobs' priority came to.
 type lowTally struct {
 	jobs      int   // at the priority asked for now
+	changed   int   // processes that weren't yet
 	failed    int   // processes that aren't
 	wholeJobs bool  // failed counts jobs
 	err       error // why, for the last of them

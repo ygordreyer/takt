@@ -481,7 +481,7 @@ func Exec(ctx context.Context, req ExecRequest, out io.Writer) (result ExecResul
 	}
 	cg = jobCgroupDir(unit, cg)
 	defer left.watch(ctx, cmd, cg, out)()
-	startLow(cmd.Process.Pid, req.Interactive)
+	defer left.startLow(cmd.Process.Pid, req.Interactive)()
 	capped := false // the kernel holds the job to a cap
 	if cg != "" {
 		_, capped = cgroupLimitBytes(cg)

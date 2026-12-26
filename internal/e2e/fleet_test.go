@@ -131,6 +131,7 @@ type fleet struct {
 	client   *coord.Client
 	machines map[string]*machine
 	repo     string
+	envs     []string // set for every process of the fleet
 
 	counter *httptest.Server
 	mu      sync.Mutex
@@ -210,7 +211,8 @@ func (f *fleet) env(name string, extra ...string) []string {
 		}
 		env = append(env, kv)
 	}
-	return append(append(env, "HOME="+home, "TMPDIR="+filepath.Join(home, "tmp"), "TAKT_LINUX_NATIVE=1"), extra...)
+	env = append(append(env, f.envs...), "HOME="+home, "TMPDIR="+filepath.Join(home, "tmp"), "TAKT_LINUX_NATIVE=1")
+	return append(env, extra...)
 }
 
 func (f *fleet) start(cmd *exec.Cmd) {

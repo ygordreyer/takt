@@ -163,11 +163,15 @@ func main() {
 		runWait(stateDir, args)
 	case "artifacts":
 		id := oneArg("artifacts", args, "give the job's ID")
-		j, err := coord.NewClient(stateDir).Wait(context.Background(), id)
+		client := coord.NewClient(stateDir)
+		ctx, attended := attend(context.Background(), client, id)
+		j, err := client.Wait(ctx, id)
 		if err != nil {
 			fatal(jobErr(id, err))
 		}
-		if n := deliverArtifacts(stateDir, j); n == 0 {
+		n := deliverArtifacts(ctx, client, j)
+		attended()
+		if n == 0 {
 			fmt.Printf("takt: %s has no artifacts waiting (written already, or it made none)\n", j.ID)
 		}
 	case "logs":
@@ -1001,10 +1005,12 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 		sigs = catchStopSignals()
 		submitCtx, submitted = sigs.duringSubmit()
 	}
+	submitCtx, attended := attend(submitCtx, client, "")
 	j, err := client.Submit(submitCtx, jobReq)
+	attended()
 	submitted()
 	var unanswered *coord.SubmitUnansweredError
-	if sigs != nil && errors.As(err, &unanswered) {
+	if errors.As(err, &unanswered) {
 		exitUnknown(unanswered.JobID, "the coordinator stopped answering as it took it")
 	}
 	if err != nil {
@@ -1046,7 +1052,14 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 	stopSaying := sayWhyItWaits(stateDir, j.ID, noOneWatches(), j.RunsOnce())
 	stopCtrlC := cancelOnSignal(stateDir, j, sigs)
 	stopForward := forwardWhile(stateDir, j.ID, forwards)
-	done, err := coord.NewClient(stateDir).Wait(context.Background(), j.ID)
+	client = coord.NewClient(stateDir)
+	ctx, attended := attend(context.Background(), client, j.ID)
+	done, err := client.Wait(ctx, j.ID)
+	var gone *coord.GoneError
+	if errors.As(err, &gone) {
+		stopSaying()
+		fatal(waitGone(j.ID, gone)) // before stopCtrlC, which takes the job for over
+	}
 	stopCtrlC()
 	stopSaying()
 	stopForward()
@@ -1058,13 +1071,14 @@ func runSubmit(stateDir, sub string, args []string, block bool) {
 		os.Exit(exitNeedsPerson)
 	}
 	var logs string
-	if askAgain(done.ID, "output", "takt logs "+done.ID, func() (err error) {
-		logs, err = coord.NewClient(stateDir).MarkedLogs(context.Background(), done.ID)
+	if askAgain(ctx, done.ID, "output", "takt logs "+done.ID, func() (err error) {
+		logs, err = client.MarkedLogs(ctx, done.ID)
 		return err
 	}) == nil {
 		_ = joblog.Split(logs, os.Stdout, os.Stderr)
 	}
-	deliverArtifacts(stateDir, done)
+	deliverArtifacts(ctx, client, done)
+	attended()
 	detail := fmt.Sprintf("exit %d", done.ExitCode)
 	if done.State != model.StateDone && done.Reason != "" && done.Reason != detail {
 		detail = done.Reason
@@ -1103,10 +1117,10 @@ func submittedLine(j model.Job, block bool) string {
 // deliverArtifacts writes the artifacts the coordinator kept for j into
 // its checkout, as the person running this (a system install's service
 // never writes into a home), and says what it wrote; it returns how many.
-func deliverArtifacts(stateDir string, j model.Job) int {
+func deliverArtifacts(ctx context.Context, client *coord.Client, j model.Job) int {
 	var written []string
-	err := askAgain(j.ID, "files", "takt artifacts "+j.ID, func() (err error) {
-		written, err = coord.NewClient(stateDir).DeliverArtifacts(context.Background(), j)
+	err := askAgain(ctx, j.ID, "files", "takt artifacts "+j.ID, func() (err error) {
+		written, err = client.DeliverArtifacts(ctx, j)
 		return err
 	})
 	if err != nil {
@@ -1120,13 +1134,16 @@ func deliverArtifacts(stateDir string, j model.Job) int {
 
 // askAgain asks for what of job id, which is over, until the coordinator
 // answers or stays away for long, and says so when it has to wait.
-func askAgain(id, what, fetch string, ask func() error) error {
+func askAgain(ctx context.Context, id, what, fetch string, ask func() error) error {
 	waited := false
-	err := coord.AskAgain(context.Background(), ask, func(err error) {
+	limit, _ := coord.GoneAfter()
+	err := coord.AskAgain(ctx, limit, ask, func(err error) {
 		waited = true
+		saidAway.Store(true)
 		fmt.Fprintf(os.Stderr, "takt: %s is over, and its %s didn't arrive (%v); asking again\n", id, what, err)
 	})
-	if waited && err != nil {
+	var gone *coord.GoneError
+	if err != nil && (waited || errors.As(err, &gone)) {
 		fmt.Fprintf(os.Stderr, "takt: gave up on %s's %s: %s brings them later\n", id, what, fetch)
 	}
 	return err
@@ -1244,12 +1261,15 @@ func runWait(stateDir string, args []string) {
 	parseFlags("wait", fs, args)
 	id := oneArg("wait", fs.Args(), "give the job's ID")
 	stopSaying := sayWhyItWaits(stateDir, id, noOneWatches(), false)
-	j, err := coord.NewClient(stateDir).Wait(context.Background(), id)
+	client := coord.NewClient(stateDir)
+	ctx, attended := attend(context.Background(), client, id)
+	j, err := client.Wait(ctx, id)
 	stopSaying()
 	if err != nil {
 		fatal(jobErr(id, err))
 	}
-	deliverArtifacts(stateDir, j)
+	deliverArtifacts(ctx, client, j)
+	attended()
 	if *asJSON {
 		printJSON(waitResult{Job: j, Outcome: jobOutcome(j), Execution: j.Execution()})
 		os.Exit(jobExit(j))
@@ -1357,7 +1377,8 @@ func runLogs(stateDir string, args []string) {
 		fatal(err)
 	}
 	client := coord.NewClient(stateDir)
-	ctx := context.Background()
+	ctx, attended := attend(context.Background(), client, a.id)
+	defer attended()
 	switch {
 	case a.until != "":
 		re, err := regexp.Compile(a.until)
@@ -1442,7 +1463,10 @@ func tailOf(s string, n int) string {
 
 func runCancel(stateDir string, args []string) {
 	id := oneArg("cancel", args, "give the job's ID")
-	if err := coord.NewClient(stateDir).Cancel(context.Background(), id); err != nil {
+	client := coord.NewClient(stateDir)
+	ctx, attended := attend(context.Background(), client, id)
+	defer attended()
+	if err := client.Cancel(ctx, id); err != nil {
 		fatal(jobErr(id, err))
 	}
 	fmt.Printf("cancelled %s\n", id)

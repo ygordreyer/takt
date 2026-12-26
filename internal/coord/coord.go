@@ -2200,6 +2200,9 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		model.SortMachines(ms, func(m model.Machine) model.Machine { return m }, c.machineOrder(ms))
 		writeJSON(w, ms, err)
 	}))
+	mux.HandleFunc("GET /alive", withVersion(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent) // for a client that waits (Client.Attend)
+	}))
 	mux.HandleFunc("GET /capabilities", withVersion(func(w http.ResponseWriter, r *http.Request) {
 		caps, err := c.Capabilities()
 		writeJSON(w, caps, err)

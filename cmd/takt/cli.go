@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"takt.now/takt/internal/coord"
+	"takt.now/takt/internal/model"
 )
 
 // Exit codes. takt run, takt wait and takt logs -f exit with their job's
@@ -211,7 +212,7 @@ func jobErr(id string, err error) error {
 	if err != nil && isNotFound(err) {
 		return wrapNotFound(fmt.Sprintf("there's no job %s. takt status lists your recent jobs.", id), err)
 	}
-	return err
+	return waitGone(id, err)
 }
 
 // machineErr is err from asking about machine name, in plain words when
@@ -261,7 +262,10 @@ func explain(err error) (msg string, code int) {
 	var notFound notFoundError
 	var skew *coord.SkewError
 	var refused *coord.RefusedError
+	var gone waitGoneError
 	switch {
+	case errors.As(err, &gone):
+		return gone.Error(), model.ExitJobInterrupted
 	case errors.As(err, &usage):
 		return usage.msg, exitUsage
 	case errors.As(err, &notFound):
@@ -567,7 +571,9 @@ const exitCodesText = `takt exits with:
        nothing from its takt run for too long
   76   the job was interrupted: its machine failed, slept or was needed, and
        its rerun policy keeps Takt from running it again; or takt run
-       stopped waiting and can't tell whether it started or still will
+       stopped waiting and can't tell whether it started or still will,
+       as it does, like takt wait and takt logs -f, when the coordinator
+       hasn't answered for 30 minutes
   130  you interrupted it (Ctrl-C)
   143  it was ended by SIGTERM
 

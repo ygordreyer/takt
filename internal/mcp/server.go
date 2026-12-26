@@ -337,12 +337,16 @@ func tailLines(s string, n int) string {
 	return fmt.Sprintf("... (%d lines omitted)\n%s", len(lines)-n, strings.Join(lines[len(lines)-n:], "\n"))
 }
 
+// artifactsWait is how long a tool call asks again for a job's artifacts:
+// its client gives up on a call that takes longer than waitMax.
+const artifactsWait = 10 * time.Minute
+
 // deliverArtifacts writes the artifacts the coordinator kept for j into its
 // checkout, as the agent's user (a system install's service never writes
 // into a home), and says where they landed.
 func deliverArtifacts(ctx context.Context, client *coord.Client, j model.Job) []string {
 	var written []string
-	err := coord.AskAgain(ctx, func() (err error) {
+	err := coord.AskAgain(ctx, artifactsWait, func() (err error) {
 		written, err = client.DeliverArtifacts(ctx, j)
 		return err
 	}, func(error) {})

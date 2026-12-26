@@ -261,6 +261,7 @@ var commands = []*command{
 			"\n\nThe job's ID comes first, on stderr: \"takt: job ID queued\". takt wait ID waits for it from anywhere. With --detach, takt run prints \"ID STATE\" on stdout and returns at once." +
 			"\n\nA single word that names a job in the project's takt.yml runs that job. Anything else runs as a command." +
 			"\n\nIf the session that ran takt run goes away, Takt cancels its job; from another computer that takes a minute, and with --rerun always (the default) a job that already runs finishes. While that computer sleeps or is off the network its jobs go on, for 30 minutes unless takt fleet set --caller-lease says otherwise. A --detach job keeps running on its own." +
+			"\n\nA coordinator that restarts or is away for some minutes changes nothing: takt run waits. After 30 minutes without an answer (TAKT_COORDINATOR_GONE_AFTER=2h in the environment sets another time) it stops waiting and exits 76. The job may have run or may still run, and takt wait has its result once the coordinator is back." +
 			"\n\nIf no coordinator answers, the job runs in your checkout under its memory cap, and says so. A job for another machine or operating system stops with an error. A refusal always stops the job." +
 			"\n\nInside a Takt job, takt run runs its command in that job, under its limits, unless it asks for something that job may lack (a --feature, --here, --detach and the like).",
 		examples: []string{
@@ -285,7 +286,7 @@ var commands = []*command{
 		summary: "Wait for a job and print how it ended",
 		about:   "Wait for a job and print how it ended.",
 		details: "takt wait prints one line: the job's ID, its state, its exit code and what it used. It brings back the job's artifacts, then exits with the job's exit code. When the job waits on something only a person can change, such as a machine with Run jobs here off, and nothing prints to a terminal, it stops waiting after 30 seconds: it says why and exits 75, and the job stays queued." +
-			"\n\nUse it for a job started with takt run --detach, or one whose takt run you lost. It waits through a coordinator restart.",
+			"\n\nUse it for a job started with takt run --detach, or one whose takt run you lost. It waits through a coordinator restart, and ends with exit code 76 once the coordinator hasn't answered for 30 minutes, as takt run does. TAKT_COORDINATOR_GONE_AFTER=2h in the environment sets another time.",
 		examples: []string{"takt wait 20261203-142210-8c1f3a2e", "takt wait --json 20261203-142210-8c1f3a2e"},
 		usage:    []string{"takt wait [--json] ID"},
 		flags:    func(fs *flag.FlagSet) { defineJSONFlag(fs) },

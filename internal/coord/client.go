@@ -57,6 +57,9 @@ type Client struct {
 	// last returned that differed (retryWithNewToken).
 	reloadToken func() string
 	reloaded    atomic.Pointer[string]
+	// answers are those the coordinator gave, refusals too, and misses the
+	// calls that got none.
+	answers, misses atomic.Uint64
 }
 
 // CoordinatorVersion is the takt version the coordinator named on this
@@ -415,12 +418,14 @@ func (c *Client) do(req *http.Request) (*http.Response, error) {
 		}
 	}
 	if err != nil {
+		c.misses.Add(1)
 		hint := " (is `takt serve` running?)"
 		if c.Remote() {
 			hint = " (is the coordinator up and reachable from here?)"
 		}
 		return nil, &UnreachableError{msg: fmt.Sprintf("connect to takt coordinator (%s): %v%s", c.where, err, hint), err: err, Who: c.who}
 	}
+	c.answers.Add(1)
 	if resp.StatusCode == http.StatusUnauthorized && c.Remote() {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
@@ -494,7 +499,16 @@ func (c *Client) Submit(ctx context.Context, j model.Job) (model.Job, error) {
 	return out, err
 }
 
+// Wait waits for the job's end, through any absence of the coordinator that
+// is shorter than GoneAfter.
 func (c *Client) Wait(ctx context.Context, jobID string) (model.Job, error) {
+	ctx, done := c.Attend(ctx, nil)
+	defer done()
+	j, err := c.waitEnd(ctx, jobID)
+	return j, goneOr(ctx, err)
+}
+
+func (c *Client) waitEnd(ctx context.Context, jobID string) (model.Job, error) {
 	backoff := 200 * time.Millisecond
 	for {
 		out, again, err := c.waitOnce(ctx, jobID)
@@ -522,13 +536,13 @@ func (c *Client) Wait(ctx context.Context, jobID string) (model.Job, error) {
 	}
 }
 
-// Unreachable says whether err means the coordinator couldn't be reached
-// at all, as opposed to refusing the request.
 // Unreachable says whether err is a call the coordinator never answered;
-// an answer that refuses (RefusedError) is never one.
+// an answer that refuses (RefusedError) is never one, and neither is a submit
+// it may have taken (SubmitUnansweredError).
 func Unreachable(err error) bool {
 	var refused *RefusedError
-	if err == nil || errors.As(err, &refused) {
+	var unanswered *SubmitUnansweredError
+	if err == nil || errors.As(err, &refused) || errors.As(err, &unanswered) {
 		return false
 	}
 	var unreachable *UnreachableError

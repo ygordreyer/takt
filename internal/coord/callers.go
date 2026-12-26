@@ -217,30 +217,55 @@ func withWallTimeout(ctx context.Context, d time.Duration) (context.Context, con
 	return ctx, cancel
 }
 
-// AskAgainFor is how long a client asks again for the result of a job that
-// is over, when the coordinator doesn't answer.
-var AskAgainFor = 10 * time.Minute
+// awakeTick is how the time this computer is awake is counted: a tick that
+// comes late, as after a sleep, counts for two at most.
+var awakeTick = 500 * time.Millisecond
 
-// AskAgain calls ask until the coordinator answers it: a computer that just
-// woke up can lose its network once more. waiting is called once, with the
-// first error, when it has to ask again.
-func AskAgain(ctx context.Context, ask func() error, waiting func(error)) error {
+func awakeSince(last, now time.Time) time.Duration { return min(now.Sub(last), 2*awakeTick) }
+
+// withAwakeTimeout is context.WithTimeout that leaves out the time this
+// computer sleeps or stops this process, on every system.
+func withAwakeTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		defer cancel()
+		t := time.NewTicker(awakeTick)
+		defer t.Stop()
+		for last := time.Now(); d > 0; {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-t.C:
+				d -= awakeSince(last, now)
+				last = now
+			}
+		}
+	}()
+	return ctx, cancel
+}
+
+// AskAgain calls ask until the coordinator answers it, for as long as limit
+// from the first failure: a computer that just woke up can lose its network
+// once more. waiting is called once, with that failure.
+func AskAgain(ctx context.Context, limit time.Duration, ask func() error, waiting func(error)) error {
 	backoff := 200 * time.Millisecond
-	var end time.Time // from the first failure: ask itself may have slept
+	var late context.Context // from the first failure: ask itself may have slept
 	for {
 		err := ask()
 		if err == nil || !lostConnection(err) || ctx.Err() != nil {
-			return err
+			return goneOr(ctx, err)
 		}
-		if end.IsZero() {
-			end = time.Now().Add(AskAgainFor)
+		if late == nil {
+			var cancel context.CancelFunc
+			late, cancel = withAwakeTimeout(ctx, limit)
+			defer cancel()
 			waiting(err)
-		} else if time.Now().After(end) {
-			return err
+		} else if late.Err() != nil {
+			return goneOr(ctx, err)
 		}
 		select {
 		case <-ctx.Done():
-			return err
+			return goneOr(ctx, err)
 		case <-time.After(backoff):
 		}
 		backoff = min(2*backoff, 2*time.Second)

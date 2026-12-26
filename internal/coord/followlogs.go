@@ -84,9 +84,16 @@ func (c *Coordinator) followLog(w http.ResponseWriter, r *http.Request, id strin
 // FollowLogs copies job id's log to w as it grows, until the job ends,
 // and returns the job's state when it started following (a job already
 // over prints its whole log and returns at once). A dropped connection
-// is resumed where it left off. Takt's own lines are marked in it
-// (joblog.NewSplitter).
+// is resumed where it left off, unless the coordinator stays away for
+// GoneAfter. Takt's own lines are marked in it (joblog.NewSplitter).
 func (c *Client) FollowLogs(ctx context.Context, id string, w io.Writer) (model.JobState, error) {
+	ctx, done := c.Attend(ctx, nil)
+	defer done()
+	state, err := c.followEnd(ctx, id, w)
+	return state, goneOr(ctx, err)
+}
+
+func (c *Client) followEnd(ctx context.Context, id string, w io.Writer) (model.JobState, error) {
 	var offset int64
 	var first model.JobState
 	backoff := 200 * time.Millisecond

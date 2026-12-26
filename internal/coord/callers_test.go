@@ -160,8 +160,6 @@ func TestASubmitAcrossASleep(t *testing.T) {
 // The result of a job that is over is asked for again while the coordinator
 // doesn't answer, and never after an answer.
 func TestAskAgain(t *testing.T) {
-	old := AskAgainFor
-	defer func() { AskAgainFor = old }()
 	lost, refused := &UnreachableError{msg: "no route"}, &RefusedError{Status: 404}
 	for _, tc := range []struct {
 		name  string
@@ -175,9 +173,8 @@ func TestAskAgain(t *testing.T) {
 		{"refuses", time.Minute, []error{lost, refused, nil}, 2, refused},
 		{"stays away", 0, []error{lost, lost, nil}, 2, lost},
 	} {
-		AskAgainFor = tc.limit
 		asked, said := 0, 0
-		err := AskAgain(t.Context(), func() error { asked++; return tc.errs[asked-1] }, func(error) { said++ })
+		err := AskAgain(t.Context(), tc.limit, func() error { asked++; return tc.errs[asked-1] }, func(error) { said++ })
 		if err != tc.want || asked != tc.asked || said != min(1, tc.asked-1) {
 			t.Errorf("%s: %v after %d questions, said %d times", tc.name, err, asked, said)
 		}

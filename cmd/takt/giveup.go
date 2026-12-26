@@ -145,10 +145,25 @@ func cancelOnSignal(stateDir string, j model.Job, sigs *stopSignals) (stop func(
 		os.Exit(exitInterrupted)
 	}()
 	return func() {
-		signal.Stop(sigs.ch)
+		if !once {
+			signal.Stop(sigs.ch)
+		}
 		close(end)
 		<-handled // a signal that came first decides the exit
+		if once {
+			// Its result is still on the way here: a signal must not end
+			// the command without a word about the job.
+			go func() {
+				sig := <-sigs.ch
+				sayOver(j.ID)
+				os.Exit(signalExit(sig))
+			}()
+		}
 	}
+}
+
+func sayOver(id string) {
+	fmt.Fprintf(os.Stderr, "\ntakt: %s was over already: takt wait %s has its result\n", id, id)
 }
 
 // stopOnce stops a job that may run only once, says what became of it, and
@@ -165,7 +180,7 @@ func stopOnce(stateDir, id string, sig os.Signal) {
 	case outcome == coord.WithdrawStarted:
 		fmt.Fprintf(os.Stderr, "\ntakt: stopped %s. It had started\n", id)
 	case outcome == coord.WithdrawEnded:
-		fmt.Fprintf(os.Stderr, "\ntakt: %s was over already: takt wait %s has its result\n", id, id)
+		sayOver(id)
 	default:
 		exitUnknown(id, "it was stopped, and its machine can't say whether it had started")
 	}

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -228,6 +229,35 @@ func TestWithdrawRacesAnOpening(t *testing.T) {
 		}
 	}
 	t.Logf("%v", seen)
+}
+
+// A signal that comes while the job's output is on its way still gets an
+// answer. Nobody reads the output here, so the command stands still in it.
+func TestSignalWhileTheResultArrives(t *testing.T) {
+	f := newFleet(t, "m1")
+	cmd := exec.Command(taktBin, "run", "--cores", "1", "--mem", "64M", "--isolation", "native", "--feature", hostFeature(),
+		"--name", "late", "--rerun", "before-start", "--", "sh", "-c", f.hit("late")+"; head -c 400000 /dev/zero | tr '\\0' x")
+	cmd.Dir, cmd.Env = f.repo, f.env("client", "TAKT_STATE_DIR="+f.stateDir())
+	var said bytes.Buffer
+	cmd.Stderr = &said
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(out, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	_ = cmd.Wait()
+	if code := cmd.ProcessState.ExitCode(); code != 143 || !strings.Contains(said.String(), "was over already") {
+		t.Errorf("exit %d: %s", code, said.String())
+	}
+	if n := f.count("late"); n != 1 {
+		t.Errorf("ran %d times", n)
+	}
 }
 
 // Ctrl+C and SIGTERM at any moment of a takt run: what it says about the

@@ -1185,8 +1185,8 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 	logFlags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 	if j.Attempt() > 0 {
 		logFlags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
-		_ = os.WriteFile(attachOffsetPath(j.LogPath), []byte("0"), 0o600)
 	}
+	_ = os.WriteFile(attachOffsetPath(j.LogPath), []byte("0"), 0o600)
 	file, err := os.OpenFile(j.LogPath, logFlags, 0o600)
 	if err != nil {
 		c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, "create log: "+err.Error(), "infra", m)
@@ -1460,42 +1460,6 @@ func (c *Coordinator) waitLinked(ctx context.Context, name string, max time.Dura
 	return false
 }
 
-// countingWriter counts the job's own output as it reaches the log, and
-// records how far it got (base+n) next to the log: a coordinator that
-// restarts attaches again from there. The log's size can't serve, since it
-// also holds Takt's notes ("the link to … dropped"), which the job never wrote.
-type countingWriter struct {
-	w    io.Writer
-	n    int64
-	base int64
-	path string
-}
-
-func (c *countingWriter) Write(p []byte) (int, error) {
-	n, err := c.w.Write(p)
-	c.n += int64(n)
-	if c.path != "" && n > 0 {
-		_ = os.WriteFile(c.path, []byte(strconv.FormatInt(c.base+c.n, 10)), 0o600)
-	}
-	return n, err
-}
-
-func attachOffsetPath(logPath string) string { return logPath + ".offset" }
-
-// readAttachOffset is how much of a job's own output its log already has.
-// A job attached before offsets were recorded falls back to the log's size.
-func readAttachOffset(logPath string) int64 {
-	if data, err := os.ReadFile(attachOffsetPath(logPath)); err == nil {
-		if n, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64); err == nil {
-			return n
-		}
-	}
-	if st, err := os.Stat(logPath); err == nil {
-		return st.Size()
-	}
-	return 0
-}
-
 func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64, capMem int) {
 	defer c.trackRun(j)()
 	var ctx context.Context
@@ -1538,13 +1502,15 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 
 	var res worker.ExecResult
 	for {
-		cw := &countingWriter{w: file, base: offset, path: attachOffsetPath(j.LogPath)}
+		cw := &countingWriter{w: file, base: offset, log: j.LogPath}
 		res = c.remoteFor(m).AttachJob(ctx, j.ID, j.Attempt(), offset, cw)
+		dropped := strings.HasPrefix(res.InfraError, "link:")
+		cw.end(dropped)
 		offset += cw.n
 		// A dropped link (the worker restarting to update, a network blip)
 		// leaves the job running on the worker: attach again once the
 		// worker is back, rather than run the job a second time elsewhere.
-		if !strings.HasPrefix(res.InfraError, "link:") || ctx.Err() != nil || c.isStopping() {
+		if !dropped || ctx.Err() != nil || c.isStopping() {
 			break
 		}
 		fmt.Fprintf(logFile, "\ntakt: the link to %s dropped (its worker may be restarting to update); the job keeps running there, and its output follows once it reconnects\n", c.hostOf(m).Name)

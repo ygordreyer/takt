@@ -71,3 +71,15 @@ func TestNotesOfNotesAreMarkedOnce(t *testing.T) {
 		t.Error("Own and Notes(nil)")
 	}
 }
+
+// A note may land inside another that came from the worker in two parts.
+func TestANoteInsideANoteLeavesNothingInTheJobsOutput(t *testing.T) {
+	var log, out, err bytes.Buffer
+	fmt.Fprint(&log, "one\n"+opens+"takt: short ")
+	fmt.Fprint(Notes(&log), "\ntakt: the link dropped\n")
+	fmt.Fprint(&log, "of memory\n"+closes+"two\n")
+	_ = Split(log.String(), &out, &err)
+	if out.String() != "one\ntwo\n" {
+		t.Errorf("the job's output is %q", out.String())
+	}
+}

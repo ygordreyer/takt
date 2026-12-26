@@ -100,11 +100,12 @@ func Strip(b []byte) []byte {
 
 // Splitter takes a marked log apart again, however it is cut into writes.
 type Splitter struct {
-	own, notes    io.Writer
-	held          []byte // the start of what may be a mark
-	note, prepare bool
-	last          byte // the last byte written to either
-	noted         byte // the last byte written to notes
+	own, notes io.Writer
+	held       []byte // the start of what may be a mark
+	note       int    // how many notes it is in: one may land inside another
+	prepare    bool
+	last       byte // the last byte written to either
+	noted      byte // the last byte written to notes
 }
 
 // NewSplitter writes what the job wrote to own, byte for byte, and Takt's
@@ -139,13 +140,13 @@ func (s *Splitter) Write(p []byte) (int, error) {
 		}
 		switch string(data[:markLen]) {
 		case opens:
-			s.note = true
+			s.note++
 		case closes:
-			s.note = false
+			s.note = max(s.note-1, 0)
 		case PrepareStart:
 			s.prepare = true
 		case PrepareEnd:
-			s.note, s.prepare = false, false
+			s.note, s.prepare = 0, false
 		default: // the job's own
 			if err := s.emit(data[:1]); err != nil {
 				return 0, err
@@ -156,6 +157,19 @@ func (s *Splitter) Write(p []byte) (int, error) {
 		data = data[markLen:]
 	}
 	return len(p), nil
+}
+
+// PartialMark is how many bytes at the end of b may start a mark whose rest
+// is still to come.
+func PartialMark(b []byte) int {
+	for n := min(markLen-1, len(b)); n > 0; n-- {
+		for _, m := range []string{opens, closes, PrepareStart, PrepareEnd} {
+			if string(b[len(b)-n:]) == m[:n] {
+				return n
+			}
+		}
+	}
+	return 0
 }
 
 // partialLead is how many bytes at the end of b may start a mark.
@@ -172,7 +186,7 @@ func (s *Splitter) emit(b []byte) error {
 	if len(b) == 0 {
 		return nil
 	}
-	if !s.note && !s.prepare {
+	if s.note == 0 && !s.prepare {
 		if s.noted != '\n' { // a note without an end of line
 			if _, err := io.WriteString(s.notes, "\n"); err != nil {
 				return err
@@ -184,7 +198,7 @@ func (s *Splitter) emit(b []byte) error {
 		return err
 	}
 	if s.last == '\n' {
-		if b[0] == '\n' && s.note {
+		if b[0] == '\n' && s.note > 0 {
 			b = b[1:] // it asked for a line of its own, and has one
 		}
 	} else if b[0] != '\n' && s.noted == '\n' {

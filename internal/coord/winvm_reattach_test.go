@@ -119,7 +119,7 @@ func TestCoordinatorRestartReattachesToWindowsVMJob(t *testing.T) {
 		t.Fatalf("job %+v", got)
 	}
 	mu.Lock()
-	if len(attached) != 1 || attached[0][1] != j.ID || attached[0][2] != "0" {
+	if len(attached) != 1 || attached[0][1] != j.ID || attached[0][2] != "0" || attached[0][3] != "0" { // the log has only a note yet
 		t.Fatalf("attached %v", attached)
 	}
 	mu.Unlock()

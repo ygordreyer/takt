@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -36,6 +38,8 @@ type SeatLock struct {
 type SeatLockedOut struct {
 	Seat string `json:"seat"`
 	model.SeatLockState
+	// Unseen: a probe, which only looks, doesn't notice the trouble.
+	Unseen bool `json:"unseen,omitempty"`
 }
 
 const (
@@ -54,7 +58,7 @@ func lockFolder(folder string) (string, error) {
 		if _, system := paths.SystemInstall(); system {
 			return "", errors.New("a system install has no home folder of its own: give the whole path")
 		}
-		home, err := os.UserHomeDir()
+		home, err := accountHome()
 		if err != nil {
 			return "", err
 		}
@@ -64,6 +68,31 @@ func lockFolder(folder string) (string, error) {
 		return "", fmt.Errorf("%s is no whole path on this machine", folder)
 	}
 	return filepath.Clean(folder), nil
+}
+
+// accountHome is the home folder in the record of the account this worker
+// runs as, where the other programs of that account look for ~. One started
+// with another HOME gets an error: its ~ would be a lock of its own.
+func accountHome() (string, error) {
+	u, err := user.Current()
+	if !windowsHost {
+		// Current falls back on $HOME when it finds no record.
+		u, err = user.LookupId(strconv.Itoa(os.Getuid()))
+	}
+	if err != nil {
+		return "", fmt.Errorf("can't tell the account's home folder (%w): give the whole path", err)
+	}
+	own, err := os.UserHomeDir()
+	if err != nil || filepath.Clean(own) != filepath.Clean(u.HomeDir) && !sameFolder(own, u.HomeDir) {
+		return "", errors.New("the worker's home folder is not the account's: give the whole path")
+	}
+	return u.HomeDir, nil
+}
+
+func sameFolder(a, b string) bool {
+	x, err := os.Stat(a)
+	y, err2 := os.Stat(b)
+	return err == nil && err2 == nil && os.SameFile(x, y)
 }
 
 // readHolder reads the holder file of a lock folder, "" when there is none.
@@ -195,6 +224,8 @@ func takeSeatLocks(dir string, req *ExecRequest) (*SeatLockedOut, error) {
 			}
 		}
 		if out.SeatLockState != (model.SeatLockState{}) {
+			seen := seatLocksNow(SeatLockArgs([]string{l.Seat + "=" + l.Folder}))[l.Seat]
+			out.Unseen = out.Trouble != "" && seen.Trouble == ""
 			return out, letGoSeatLocks(dir, key)
 		}
 		held = append(held, folder)

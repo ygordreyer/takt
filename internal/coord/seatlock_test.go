@@ -39,10 +39,10 @@ func TestAMachineKeepsItsSeatLocks(t *testing.T) {
 
 // A job that came too late for the lock goes back to the queue under every
 // rerun policy, and off that machine: until a probe says it is free when
-// somebody has it, for a while when it can't be made at all.
+// somebody has it or it can't be made, for a while when no probe would.
 func TestATakenSeatLockSendsTheJobBack(t *testing.T) {
 	for _, policy := range []string{model.RerunBeforeStart, model.RerunNever, model.RerunAlways} {
-		for name, state := range map[string]model.SeatLockState{"held": {Held: "who: me"}, "trouble": {Trouble: "permission denied"}} {
+		for name, state := range map[string]model.SeatLockState{"held": {Held: "who: me"}, "trouble": {Trouble: "no such folder"}, "unseen": {Trouble: "permission denied"}} {
 			t.Run(policy+"/"+name, func(t *testing.T) {
 				c, j, m := onceJob(t, policy, &model.Launch{Machine: "m1", Acked: true})
 				j.Seats = map[string]int{"one": 1}
@@ -50,13 +50,13 @@ func TestATakenSeatLockSendsTheJobBack(t *testing.T) {
 					t.Fatal(err)
 				}
 				c.completeJobExecution(t.Context(), j, m, worker.ExecResult{ExitCode: 1, InfraError: worker.LaunchVoid + ": its seat lock is taken",
-					SeatLocked: &worker.SeatLockedOut{Seat: "one", SeatLockState: state}}, 0, io.Discard)
+					SeatLocked: &worker.SeatLockedOut{Seat: "one", SeatLockState: state, Unseen: name == "unseen"}}, 0, io.Discard)
 				cur, _, _ := c.store.GetJob(j.ID)
 				if cur.State != model.StateQueued || cur.ExitCode != 0 || cur.Retries != 0 || cur.LaunchUsed() || cur.Attempt() != 1 {
 					t.Fatalf("%s, exit %d, %d retries, attempt %d, launch %+v", cur.State, cur.ExitCode, cur.Retries, cur.Attempt(), cur.Launch)
 				}
 				stored, _, _ := c.store.GetMachine("m1")
-				if stored.SeatLocked["one"] != state || slices.Contains(cur.TriedMachines, "m1") != (name == "trouble") {
+				if stored.SeatLocked["one"] != state || slices.Contains(cur.TriedMachines, "m1") != (name == "unseen") {
 					t.Errorf("%+v, tried %v", stored.SeatLocked, cur.TriedMachines)
 				}
 			})

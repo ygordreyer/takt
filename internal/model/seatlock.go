@@ -12,8 +12,8 @@ import (
 // programs outside Takt alike.
 
 // ParseSeatLock reads seat=folder; no folder takes the seat's lock away.
-// The folder is absolute, or in the home folder (~/) of the machine's
-// worker, which alone can tell where that is.
+// The folder is absolute, or in the home folder (~/) of the account the
+// machine's worker runs as, which alone can tell where that is.
 func ParseSeatLock(s string) (seat, folder string, err error) {
 	seat, folder, ok := strings.Cut(s, "=")
 	seat, folder = strings.ToLower(strings.TrimSpace(seat)), strings.TrimSpace(folder)

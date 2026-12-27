@@ -3,6 +3,7 @@ package worker
 import (
 	"encoding/json"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -13,9 +14,9 @@ import (
 func seatLockJob(t *testing.T, job string) (dir, folder string, req *ExecRequest) {
 	t.Helper()
 	dir = launchDir(t, job)
-	home, _ := os.UserHomeDir()
-	return dir, filepath.Join(home, "turn.lock"), &ExecRequest{JobID: job, Command: "build --token=hidden", SubmittedFrom: "desk",
-		SeatLocks: []SeatLock{{Seat: "one", Folder: "~/turn.lock"}}}
+	folder = filepath.Join(t.TempDir(), "turn.lock")
+	return dir, folder, &ExecRequest{JobID: job, Command: "build --token=hidden", SubmittedFrom: "desk",
+		SeatLocks: []SeatLock{{Seat: "one", Folder: folder}}}
 }
 
 func TestSeatLockTakenAndLetGo(t *testing.T) {
@@ -30,7 +31,7 @@ func TestSeatLockTakenAndLetGo(t *testing.T) {
 	if !slices.Contains(req.Env, seatLocksEnv+"="+folder) {
 		t.Errorf("env: %v", req.Env)
 	}
-	if now := seatLocksNow(SeatLockArgs([]string{"one=~/turn.lock"})); now["one"].Held != "another Takt job" {
+	if now := seatLocksNow(SeatLockArgs([]string{"one=" + folder})); now["one"].Held != "another Takt job" {
 		t.Errorf("a probe says %+v", now)
 	}
 	// Another attempt can't have it, and doesn't take it away.
@@ -46,7 +47,7 @@ func TestSeatLockTakenAndLetGo(t *testing.T) {
 		t.Errorf("after the second one: %v, %s", err, readHolder(folder))
 	}
 	// One under its seat is told of the lock, and leaves it alone.
-	inner := &ExecRequest{JobID: "c", SeatLocks: []SeatLock{{Seat: "one", Folder: "~/turn.lock", Under: "a-r0"}}}
+	inner := &ExecRequest{JobID: "c", SeatLocks: []SeatLock{{Seat: "one", Folder: folder, Under: "a-r0"}}}
 	if out, err := takeSeatLocks(other, inner); out != nil || err != nil || !slices.Contains(inner.Env, seatLocksEnv+"="+folder) {
 		t.Errorf("one under it: %+v, %v, %v", out, err, inner.Env)
 	}
@@ -56,7 +57,7 @@ func TestSeatLockTakenAndLetGo(t *testing.T) {
 	if _, err := os.Lstat(folder); err == nil {
 		t.Error("the lock is still there")
 	}
-	if now := seatLocksNow(SeatLockArgs([]string{"one=~/turn.lock"})); len(now) > 0 {
+	if now := seatLocksNow(SeatLockArgs([]string{"one=" + folder})); len(now) > 0 {
 		t.Errorf("a probe says %+v", now)
 	}
 }
@@ -83,14 +84,25 @@ func TestSeatLocksAllOrNone(t *testing.T) {
 
 func TestSeatLockThatCannotBeMade(t *testing.T) {
 	dir, _, req := seatLockJob(t, "a")
-	for _, folder := range []string{"~/no/such/folder.lock", "no-whole-path"} {
+	for _, folder := range []string{"/no/such/folder.lock", "no-whole-path"} {
 		req.SeatLocks[0].Folder = folder
-		if out, err := takeSeatLocks(dir, req); err != nil || out == nil || out.Trouble == "" || out.Held != "" {
+		if out, err := takeSeatLocks(dir, req); err != nil || out == nil || out.Trouble == "" || out.Held != "" || out.Unseen {
 			t.Errorf("%s: %+v, %v", folder, out, err)
 		}
 		if now := seatLocksNow(SeatLockArgs([]string{"one=" + folder})); now["one"].Trouble == "" {
 			t.Errorf("%s: a probe says %+v", folder, now)
 		}
+	}
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		return
+	}
+	closed := t.TempDir()
+	if err := os.Chmod(closed, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	req.SeatLocks[0].Folder = closed + "/turn.lock"
+	if out, err := takeSeatLocks(dir, req); err != nil || out == nil || out.Trouble == "" || !out.Unseen {
+		t.Errorf("in a folder it can't write to: %+v, %v", out, err)
 	}
 }
 
@@ -172,5 +184,39 @@ func TestHolderWords(t *testing.T) {
 	}
 	if got := readHolder(folder); got != "" {
 		t.Errorf("a link was read: %d bytes", len(got))
+	}
+}
+
+// ~ is the account's home folder, or refused: never another one the worker
+// was started with.
+func TestSeatLockInTheHomeFolder(t *testing.T) {
+	u, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(u.HomeDir, link); err != nil {
+		link = u.HomeDir
+	}
+	for _, home := range []string{u.HomeDir, u.HomeDir + "/", link} {
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		if folder, err := lockFolder("~/turn.lock"); err != nil || folder != filepath.Join(u.HomeDir, "turn.lock") {
+			t.Errorf("HOME=%s: %q, %v", home, folder, err)
+		}
+	}
+	other := t.TempDir()
+	t.Setenv("HOME", other)
+	t.Setenv("USERPROFILE", other)
+	const why = "the worker's home folder is not the account's: give the whole path"
+	if now := seatLocksNow(SeatLockArgs([]string{"one=~/turn.lock"})); now["one"].Trouble != why {
+		t.Errorf("another HOME: a probe says %+v", now)
+	}
+	req := &ExecRequest{JobID: "a", SeatLocks: []SeatLock{{Seat: "one", Folder: "~/turn.lock"}}}
+	if out, err := takeSeatLocks(t.TempDir(), req); err != nil || out == nil || out.Trouble != why {
+		t.Errorf("another HOME: %+v, %v", out, err)
+	}
+	if left, _ := os.ReadDir(other); len(left) > 0 {
+		t.Errorf("it made %v", left)
 	}
 }

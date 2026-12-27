@@ -96,7 +96,7 @@ func (c *Coordinator) seatLockTaken(j model.Job, m model.Machine, l worker.SeatL
 		why = fmt.Sprintf("the %s seat lock on %s can't be taken (%s), so the job didn't start there", l.Seat, host.Name, l.Trouble)
 	}
 	c.turnedDown(j, m, why, logFile, func(cur *model.Job) {
-		if l.Trouble != "" { // a probe only looks, and may see nothing wrong
+		if l.Unseen { // the next probe would send it straight back
 			cur.TriedMachines, cur.TriedAt = append(cur.TriedMachines, host.Name), time.Now()
 		}
 		if stored, ok, _ := c.store.GetMachine(host.Name); ok {

@@ -5,8 +5,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/sched"
 )
 
 type fakeCheckAgain struct {
@@ -147,5 +149,23 @@ func TestSubmittedLine(t *testing.T) {
 	}
 	if got := submittedLine(j, false); got != "takt: job 20261203-1 queued (go test); takt wait 20261203-1 for its result, or takt logs 20261203-1 --until <regex>" {
 		t.Errorf("detach: %s", got)
+	}
+}
+
+// A wait for a seat's lock says who has it, whatever else keeps the job.
+func TestStatusSaysWhoHasASeatLock(t *testing.T) {
+	held := "m2: " + sched.SeatLockedState + " (one: who: a script, purpose: release (nightly))"
+	for in, want := range map[string]string{
+		"waits for " + held:                         "waits for " + held,
+		"m1: 0 of 8 cores free (needs 2) · " + held: held,
+		held + " · " + held:                         held + " · " + held,
+		"m1: 0 of 8 cores free (needs 2)":           "m1: 0 of 8 cores free",
+	} {
+		if got := waitWords(in, false); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+	if got := waitWords(held+strings.Repeat("x", 500), false); utf8.RuneCountInString(got) > 200 {
+		t.Errorf("%d characters", len(got))
 	}
 }

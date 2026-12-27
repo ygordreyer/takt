@@ -538,9 +538,10 @@ How Takt uses it:
                       Share a seat there with programs outside Takt, as
                       'seat=folder' (repeatable). A job that holds the seat
                       starts only once it has made that folder, and waits
-                      while somebody else has it. ~ is the home folder on
-                      that machine, so quote it. 'seat=' takes the lock away
-                      again
+                      while somebody else has it. ~ is the home folder of
+                      the account its worker runs as, so quote it. A worker
+                      started with another home folder needs the whole path.
+                      'seat=' takes the lock away again
 
 What it may ask of the fleet:
   --trusted on|off    Trust commands on it with the rest of the fleet. On by

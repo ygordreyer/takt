@@ -16,16 +16,13 @@ import (
 	"takt.now/takt/internal/model"
 )
 
-// turnLock is the lock folder the seat "one" has on each machine.
-const turnLock = "~/turn.lock"
-
 // lockFleet is a fleet with one seat, whose machines have a lock folder
-// for it, each in its own home folder.
+// for it, each in the home folder the test gives its worker.
 func lockFleet(t *testing.T, names ...string) *fleet {
 	f := newFleet(t, names...)
 	f.must(f.takt("fleet", "set", "--seats", "one=1"))
 	for _, name := range names {
-		f.must(f.takt("machine", "set", name, "--seat-lock", "one="+turnLock))
+		f.must(f.takt("machine", "set", name, "--seat-lock", "one="+f.machines[name].lock()))
 	}
 	return f
 }
@@ -86,7 +83,7 @@ func TestSeatLockSetting(t *testing.T) {
 			t.Errorf("%s was taken: %s", bad, errOut)
 		}
 	}
-	out, _, _ := f.takt("machine", "set", "m1", "--seat-lock", "one="+turnLock)
+	out, _, _ := f.takt("machine", "set", "m1", "--seat-lock", "one="+m.lock())
 	t.Logf("%s", out)
 	kill(f.coord)
 	f.startCoordinator()
@@ -97,7 +94,7 @@ func TestSeatLockSetting(t *testing.T) {
 		t.Fatalf("with the setting: %s", raw)
 	}
 	out, _, _ = f.takt("fleet")
-	if !strings.Contains(out, "one seat lock on m1, "+turnLock+": free") {
+	if !strings.Contains(out, "one seat lock on m1, "+m.lock()+": free") {
 		t.Errorf("takt fleet: %s", out)
 	}
 	t.Logf("%s", out)
@@ -106,6 +103,35 @@ func TestSeatLockSetting(t *testing.T) {
 	f.wait(f.seated("off again", look+" # off again"))
 	if raw, _ := os.ReadFile(seen); !strings.Contains(string(raw), "env=\n") {
 		t.Fatalf("with the setting taken back: %s", raw)
+	}
+}
+
+// A worker may run with another home folder than its account's, where ~
+// would be a lock nobody else ever takes.
+func TestSeatLockInTheHomeFolderOfAWorkerWithItsOwn(t *testing.T) {
+	f := newFleet(t, "m1")
+	m := f.machines["m1"]
+	f.must(f.takt("fleet", "set", "--seats", "one=1"))
+	f.must(f.takt("machine", "set", "m1", "--seat-lock", "one=~/turn.lock"))
+	id := f.seated("home", f.hit("home"))
+	const why = "the worker's home folder is not the account's: give the whole path"
+	var out string
+	f.until("takt fleet says so", 15*time.Second, func() bool {
+		out, _, _ = f.takt("fleet")
+		return strings.Contains(out, why)
+	})
+	f.until("the job waits for a person", 15*time.Second, func() bool {
+		j := f.job(id)
+		return j.State == model.StateQueued && j.WaitNeedsPerson && strings.Contains(j.WaitReason, why)
+	})
+	if n := f.count("home"); n != 0 {
+		t.Errorf("it ran %d times", n)
+	}
+	t.Logf("%s", out)
+	f.must(f.takt("machine", "set", "m1", "--seat-lock", "one="+m.lock()))
+	f.until("it runs once the setting is right", 15*time.Second, func() bool { return f.count("home") == 1 })
+	if j := f.wait(id); j.State != model.StateDone {
+		t.Errorf("with the whole path it ended %s (%s)", j.State, j.Reason)
 	}
 }
 
@@ -158,6 +184,10 @@ func TestSeatLockHeldBySomebodyElse(t *testing.T) {
 	t.Logf("queue: %s\n  %s", j.WaitShort, j.WaitReason)
 	out, _, _ := f.takt("fleet")
 	t.Logf("takt fleet:\n%s", out)
+	if out, _, _ = f.takt("status"); !strings.Contains(out, "m1: its seat lock is taken (one: who: a build script, purpose: release)") {
+		t.Errorf("it doesn't say who has the lock")
+	}
+	t.Logf("takt status:\n%s", out)
 	f.letGo(m2)
 	freed := time.Now()
 	f.until("it runs", 15*time.Second, func() bool { return f.count("waits") == 1 })

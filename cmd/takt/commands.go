@@ -185,7 +185,7 @@ func defineMachineSetFlags(fs *flag.FlagSet) *machineSetOptions {
 		macos:        fs.String("macos", "", "Use host tools (native), enable the optional Xcode VM alongside MXC (on, about 71 GB), or disable shipped macOS jobs (off)"),
 		linuxVM:      fs.String("linux-vm", "", "Enable a Linux VM for containers on Mac or Windows (off by default)"),
 	}
-	fs.Var(o.seatLocks, "seat-lock", "Share a seat there with programs outside Takt, as 'seat=folder' (repeatable). A job that holds the seat starts only once it has made that folder, and waits while somebody else has it. ~ is the home folder on that machine, so quote it. 'seat=' takes the lock away again")
+	fs.Var(o.seatLocks, "seat-lock", "Share a seat there with programs outside Takt, as 'seat=folder' (repeatable). A job that holds the seat starts only once it has made that folder, and waits while somebody else has it. ~ is the home folder of the account its worker runs as, so quote it. A worker started with another home folder needs the whole path. 'seat=' takes the lock away again")
 	// Scripts written before the rename still say --submit.
 	fs.StringVar(o.submit, "submit", "", "--trusted, by its older name")
 	return o

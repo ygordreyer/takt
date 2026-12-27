@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"takt.now/takt/internal/coord"
 	"takt.now/takt/internal/model"
 	"takt.now/takt/internal/paths"
+	"takt.now/takt/internal/sched"
 )
 
 func runStatus(stateDir string, args []string) {
@@ -323,7 +325,17 @@ func waitWords(reason string, verbose bool) string {
 	if verbose {
 		return reason
 	}
+	if locked := seatLockReason(reason); locked != "" {
+		return clip(locked, 200)
+	}
 	return clip(shortReason(reason), 60)
+}
+
+// seatLockReason is what a reason says of the machines where somebody has a
+// seat's lock, and who: often nobody but them can end the wait.
+func seatLockReason(r string) string {
+	parts := strings.Split(r, " · ")
+	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return !strings.Contains(p, sched.SeatLockedState) }), " · ")
 }
 
 // shortReason is the head of a reason: the words before its first

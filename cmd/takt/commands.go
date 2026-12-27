@@ -163,6 +163,7 @@ type machineSetOptions struct {
 	// submit is --trusted (--submit before): whether commands there may
 	// use and change the rest of the fleet.
 	submit, acceptLabels *string
+	seatLocks            *stringListFlag
 	// The values beside the switches: "" is not asked, "default" Takt's own.
 	autoAfter, keepCores, keepMem *string
 }
@@ -179,10 +180,12 @@ func defineMachineSetFlags(fs *flag.FlagSet) *machineSetOptions {
 		keepMem:      fs.String("interactive-mem", "", "How much memory Interactive mode keeps free, such as 8G, from 1G to all but 1G (default: 4G)"),
 		submit:       fs.String("trusted", "", "Trust commands on it with the rest of the fleet. On by default. When off, its jobs automatically stay on that machine with the requested isolation, no --here flag needed. Commands there can still read status and wait on their own jobs, but can't cancel others' jobs, sleep and wake other machines, change their settings, or add and remove machines. Any trusted machine changes it for any machine; one that isn't trusted can't make itself trusted"),
 		acceptLabels: fs.String("accept-labels", "", "Take only jobs whose every label is in this comma-separated list, and never a job without a label. Nothing of another job reaches the machine. An empty value takes every job. Jobs running there finish"),
+		seatLocks:    new(stringListFlag),
 		windows:      fs.String("windows", "", "Run Windows jobs there in VMs (x86_64 Linux with KVM, or Windows). Off by default. Off deletes its Windows image"),
 		macos:        fs.String("macos", "", "Use host tools (native), enable the optional Xcode VM alongside MXC (on, about 71 GB), or disable shipped macOS jobs (off)"),
 		linuxVM:      fs.String("linux-vm", "", "Enable a Linux VM for containers on Mac or Windows (off by default)"),
 	}
+	fs.Var(o.seatLocks, "seat-lock", "Share a seat there with programs outside Takt, as 'seat=folder' (repeatable). A job that holds the seat starts only once it has made that folder, and waits while somebody else has it. ~ is the home folder on that machine, so quote it. 'seat=' takes the lock away again")
 	// Scripts written before the rename still say --submit.
 	fs.StringVar(o.submit, "submit", "", "--trusted, by its older name")
 	return o
@@ -432,13 +435,14 @@ var commands = []*command{
 			"takt machine set build-box --auto-sleep-after 30m",
 			"takt machine set guest-laptop --trusted off",
 			"takt machine set home-server --accept-labels personal",
+			"takt machine set build-box --seat-lock 'unity=~/unity.lock'",
 			"takt machine set burst-1 --wake-command 'gcloud compute instances start burst-1 --zone europe-west4-a' --sleep-command 'gcloud compute instances stop burst-1 --zone europe-west4-a'",
 		},
 		usage: []string{"takt machine set MACHINE OPTION on|off...", "takt machine set MACHINE OPTION VALUE..."},
 		flags: func(fs *flag.FlagSet) { defineMachineSetFlags(fs) },
 		options: []optionGroup{
 			{"Overflow workers", []string{"wake-command COMMAND", "sleep-command COMMAND"}},
-			{"How Takt uses it", []string{"jobs on|off", "auto-sleep on|off", "auto-sleep-after TIME", "interactive on|off", "interactive-cores N", "interactive-mem SIZE", "accept-labels LIST"}},
+			{"How Takt uses it", []string{"jobs on|off", "auto-sleep on|off", "auto-sleep-after TIME", "interactive on|off", "interactive-cores N", "interactive-mem SIZE", "accept-labels LIST", "seat-lock SEAT=FOLDER"}},
 			{"What it may ask of the fleet", []string{"trusted on|off"}},
 			{"What it runs in VMs", []string{"windows on|off", "macos native|on|off", "linux-vm on|off"}},
 		},

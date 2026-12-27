@@ -119,6 +119,20 @@ func RunDetached(dir string) int {
 			return 1
 		}
 		req.Env = append(req.Env, attemptEnv(req.JobID, req.Attempt))
+		locked, err := takeSeatLocks(dir, &req)
+		if err == nil && locked == nil {
+			if _, voided := launchState(dir); voided { // while it took them
+				err = errors.Join(errLaunchVoid, letGoSeatLocks(dir, AttemptKey(req.JobID, req.Attempt)))
+			}
+		}
+		if err != nil {
+			writeResultFile(dir, ExecResult{ExitCode: 1, InfraError: err.Error()})
+			return 1
+		}
+		if locked != nil {
+			writeResultFile(dir, req.lockedOut(*locked, joblog.Notes(logFile)))
+			return 1
+		}
 		defer watchTree(dir)()
 	}
 	res := RunExec(context.Background(), req, logFile)

@@ -1615,6 +1615,11 @@ func runMachineSet(stateDir string, args []string) {
 	o := defineMachineSetFlags(fs)
 	parseFlags("machine set", fs, rest)
 	noArgs("machine set", fs.Args())
+	for _, l := range *o.seatLocks {
+		if _, _, err := model.ParseSeatLock(l); err != nil {
+			fatal(usageErr("machine set", "--seat-lock: "+err.Error()))
+		}
+	}
 	powerFlags, acceptSet := 0, false
 	fs.Visit(func(f *flag.Flag) {
 		acceptSet = acceptSet || f.Name == "accept-labels"
@@ -1655,10 +1660,10 @@ func runMachineSet(stateDir string, args []string) {
 	if err != nil {
 		fatal(usageErr("machine set", "--accept-labels: "+err.Error()))
 	}
-	if !set && !values.any() && powerFlags == 0 && !acceptSet {
+	if !set && !values.any() && powerFlags == 0 && !acceptSet && len(*o.seatLocks) == 0 {
 		fatal(usageErr("machine set", "say what to turn on or off"))
 	}
-	if name == "" && (acceptSet || values.any() || *auto != "" || *interactive != "" || *windows != "" || *macos != "" || *linuxVM != "" || *submit != "") {
+	if name == "" && (acceptSet || len(*o.seatLocks) > 0 || values.any() || *auto != "" || *interactive != "" || *windows != "" || *macos != "" || *linuxVM != "" || *submit != "") {
 		fatal(usageErr("machine set", "name the machine: takt machine set MACHINE ..."))
 	}
 	client := coord.NewClient(stateDir)
@@ -1670,6 +1675,18 @@ func runMachineSet(stateDir string, args []string) {
 			fmt.Printf("takt: %s accepts every job\n", name)
 		} else {
 			fmt.Printf("takt: %s accepts only jobs labelled %s\n", name, strings.Join(accept, ", "))
+		}
+	}
+	if len(*o.seatLocks) > 0 {
+		if err := client.SetSeatLocks(context.Background(), name, *o.seatLocks); err != nil {
+			fatal(machineErr(name, err))
+		}
+		for _, l := range *o.seatLocks {
+			if seat, folder, _ := model.ParseSeatLock(l); folder == "" {
+				fmt.Printf("takt: the %s seat has no lock folder on %s\n", seat, name)
+			} else {
+				fmt.Printf("takt: a job that holds the %s seat on %s also holds %s there\n", seat, name, folder)
+			}
 		}
 	}
 	if powerFlags == 2 {

@@ -192,6 +192,17 @@ A seat is free again only once nothing of the job is left: no process, no contai
 
 A job that holds a seat can start another one that needs it too, and wait for it. The inner job then runs under the outer one's seat, on the same machine, and ahead of the queue: the two count as one, and the seat is free once nothing of either is left. Several inner jobs take turns. An inner job that can't run on that machine, or needs more seats than the outer one holds, takes free seats as any other job does. When it could only wait for good, because every job that could give a seat back waits for it, `takt run` ends at once with exit 75 and names the outer job. If it only lacks room beside the outer job, and nothing else that runs there could make some, `takt run` stops waiting after 30 seconds, as when only a person can end the wait. A job started with `--detach` is never refused: the outer job may end without it.
 
+When programs outside Takt need the same thing and take turns by making a folder, give the machine that folder: `takt machine set build-box --seat-lock 'unity=~/unity.lock'`. A job that holds the seat then starts there only once its worker has made the folder, and writes into its file `holder` that a Takt job has it, which one, from which machine, the first word of its command and since when. While somebody else has it, the job goes to another machine with a free seat, or waits, and `takt` shows what their `holder` file says. The worker removes the folder with the proof that frees the seat, after a crash too, and only while `holder` still names that job. It never removes anybody else's, however old. If a job's lock can't be told from somebody else's, or nothing proves that the job is gone, it stays, and `takt fleet` says why. `takt fleet free-seat` leaves the folder alone.
+
+A program inside a job must not wait for the folder its own job holds. The job's environment has the full paths of those folders in `TAKT_SEAT_LOCKS`, separated by `:` (`;` on Windows):
+
+```sh
+case ":$TAKT_SEAT_LOCKS:" in
+  *":$HOME/unity.lock:"*) ;;                                  # this job has it
+  *) until mkdir "$HOME/unity.lock"; do sleep 5; done ;;
+esac
+```
+
 A job with a seat never runs without the coordinator, and doesn't run in a Windows VM yet. On a Mac, where a job has no cgroup, the worker finds a job's processes by their parents, their process group and a variable in their environment (`TAKT_ATTEMPT`). A process that sheds all three within a second isn't found.
 
 ## Placement and scoring

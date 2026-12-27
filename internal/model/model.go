@@ -196,6 +196,12 @@ type Machine struct {
 	// Tools says of each program asked about whether a job there finds it.
 	AsksToStart bool            `json:"asks_to_start,omitempty"`
 	Tools       map[string]bool `json:"tools,omitempty"`
+	// SeatLocks are the lock folders of seats there, as seat=folder
+	// (seatlock.go). LocksSeats: its worker takes them. SeatLocked says of
+	// those that can't be taken now why, as last probed.
+	SeatLocks  []string                 `json:"seat_locks,omitempty"`
+	LocksSeats bool                     `json:"locks_seats,omitempty"`
+	SeatLocked map[string]SeatLockState `json:"seat_locked,omitempty"`
 	// ProvesGone: its worker can prove that nothing of a job is left, which
 	// a seat needs (seats.go).
 	ProvesGone   bool           `json:"proves_gone,omitempty"`
@@ -1071,6 +1077,7 @@ type Job struct {
 	RequestedBy     string            `json:"requested_by,omitempty"` // Requesting agent/session (e.g. "Claude Code (w1:pBV)", "Antigravity")
 	SecretNames     []string          `json:"secret_names,omitempty"`
 	SealedSecrets   map[string]string `json:"-"` // In-memory only: machineName -> base64 NaCl sealed box; never persisted.
+	Borrowed        map[string]string `json:"-"` // Beside UnderSeat: the attempts it has its seats from, by seat.
 	UnderSeat       bool              `json:"-"` // In-memory only, set by the coordinator for placement: a job that holds a seat may wait for it, so it goes first (coord/seatinside.go).
 	SealedFor       []string          `json:"-"` // In-memory only, set by the coordinator for placement: the machines holding a box of its secrets. nil places it anywhere.
 	Kind            string            `json:"kind"`

@@ -56,11 +56,12 @@ func (l *jobLabels) call(args ...string) []string {
 
 // Probe reads the machine's specs and live numbers; fresh detects its power
 // settings again instead of reusing a recent reading.
-func (r remote) Probe(ctx context.Context, fresh bool) (model.Machine, error) {
+func (r remote) Probe(ctx context.Context, fresh bool, seatLocks ...string) (model.Machine, error) {
 	args := []string{"probe"}
 	if fresh {
 		args = append(args, "fresh")
 	}
+	args = append(args, worker.SeatLockArgs(seatLocks)...)
 	var m model.Machine
 	if err := r.hub.Call(ctx, r.name, args, nil, nil, &m); err != nil {
 		return model.Machine{}, err

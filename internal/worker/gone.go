@@ -30,10 +30,22 @@ const treeFile = "tree"
 // themselves, and how long it waits after it stopped them.
 const goneGrace = 2 * time.Second
 
-// AttemptGone says whether an attempt that is over left nothing behind. An
+// AttemptGone says whether an attempt that is over left nothing behind, and
+// takes its seat locks away once it is certain.
+func AttemptGone(jobID string, attempt int) (GoneResult, error) {
+	res, err := processesGone(jobID, attempt)
+	if err == nil && res.Gone {
+		if err := letGoSeatLocks(JobRuntimeDir(jobID, attempt), AttemptKey(jobID, attempt)); err != nil {
+			res.Gone, res.Left = false, err.Error()
+		}
+	}
+	return res, err
+}
+
+// processesGone says whether nothing of an attempt runs any more. An
 // attempt that never launched is voided, so it never will. Processes still
 // there after a moment are stopped, as those of a cancelled job are.
-func AttemptGone(jobID string, attempt int) (GoneResult, error) {
+func processesGone(jobID string, attempt int) (GoneResult, error) {
 	launched, err := Revoke(jobID, attempt)
 	if err != nil {
 		return GoneResult{}, err

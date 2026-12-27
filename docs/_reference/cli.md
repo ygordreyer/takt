@@ -495,6 +495,7 @@ Examples:
   takt machine set build-box --auto-sleep-after 30m
   takt machine set guest-laptop --trusted off
   takt machine set home-server --accept-labels personal
+  takt machine set build-box --seat-lock 'unity=~/unity.lock'
   takt machine set burst-1 --wake-command 'gcloud compute instances start burst-1 --zone europe-west4-a' --sleep-command 'gcloud compute instances stop burst-1 --zone europe-west4-a'
 
 Usage:
@@ -533,6 +534,13 @@ How Takt uses it:
                       comma-separated list, and never a job without a label.
                       Nothing of another job reaches the machine. An empty
                       value takes every job. Jobs running there finish
+  --seat-lock SEAT=FOLDER
+                      Share a seat there with programs outside Takt, as
+                      'seat=folder' (repeatable). A job that holds the seat
+                      starts only once it has made that folder, and waits
+                      while somebody else has it. ~ is the home folder on
+                      that machine, so quote it. 'seat=' takes the lock away
+                      again
 
 What it may ask of the fleet:
   --trusted on|off    Trust commands on it with the rest of the fleet. On by

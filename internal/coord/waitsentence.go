@@ -59,6 +59,7 @@ const (
 	lackAsleep
 	lackLid
 	lackOverload
+	lackSeatLock
 )
 
 // lackOf reads what a machine's busy refusal says it lacks.
@@ -67,6 +68,8 @@ func lackOf(r sched.Refusal) lack {
 	switch {
 	case strings.HasPrefix(s, "has room"):
 		return lackStarting
+	case strings.HasPrefix(s, sched.SeatLockedState): // before what its holder may say
+		return lackSeatLock
 	case strings.HasPrefix(s, sched.OverloadedState):
 		return lackOverload
 	case strings.Contains(s, "(lid closed)"):
@@ -147,6 +150,8 @@ func oneMachineSentence(label string, r sched.Refusal, n model.Needs) string {
 			return "Waits for " + label + "'s lid to open"
 		case lackOverload:
 			return "Waits for " + label + ", which other work overloads"
+		case lackSeatLock:
+			return "Waits for the seat lock on " + label
 		}
 		return "Waits for room on " + label
 	}
@@ -245,6 +250,8 @@ func severalSentence(could []model.MachineStatus, refusals []sched.Refusal, n mo
 		return "Waits for an image to download" + where
 	case len(kinds) == 1 && kinds[lackOverload]:
 		return "Waits for a machine other work doesn't overload" + where
+	case len(kinds) == 1 && kinds[lackSeatLock]:
+		return "Waits for a seat lock" + where
 	case len(kinds) == 1 && kinds[lackGPU]:
 		return "Waits for GPU memory" + where
 	}

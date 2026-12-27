@@ -160,7 +160,7 @@ func (b seatBook) borrowerOf(j model.Job, machines []model.Machine, history map[
 
 // pin has j placed only where its seat is.
 func (w borrower) pin(j model.Job) model.Job {
-	j.UnderSeat = true
+	j.UnderSeat, j.Borrowed = true, w.under
 	j.Needs.Features = append(slices.Clone(j.Needs.Features), "on:"+w.machine)
 	return j
 }

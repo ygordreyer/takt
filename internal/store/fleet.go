@@ -73,6 +73,20 @@ func (s *Store) SetAcceptLabels(name string, labels []string) error {
 	if len(labels) > 0 {
 		patch["accept_labels"] = labels
 	}
+	return s.patchMachine(name, patch)
+}
+
+// SetSeatLocks changes just a machine's seat locks, on disk before it
+// returns.
+func (s *Store) SetSeatLocks(name string, locks []string) error {
+	patch := map[string]any{"seat_locks": nil}
+	if len(locks) > 0 {
+		patch["seat_locks"] = locks
+	}
+	return s.patchMachine(name, patch)
+}
+
+func (s *Store) patchMachine(name string, patch map[string]any) error {
 	raw, err := json.Marshal(patch)
 	if err != nil {
 		return err

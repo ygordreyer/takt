@@ -279,6 +279,8 @@ func shortState(r sched.Refusal) string {
 		return "joined after its secrets were sealed"
 	case strings.HasPrefix(s, "runs ") && strings.Contains(s, "Windows VMs already"):
 		return fmt.Sprintf("at its %d Windows VMs", sched.MaxWindowsVMs)
+	case r.Busy && strings.HasPrefix(s, sched.SeatLockedState):
+		return "seat lock taken"
 	case r.Busy && strings.HasSuffix(s, sched.DiskFullState):
 		return "disk full"
 	case r.Busy && strings.HasSuffix(s, sched.VMDiskGrowingState):

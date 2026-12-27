@@ -70,8 +70,13 @@ type ExecRequest struct {
 	openedSecrets map[string]string
 	// HoldsSeat: it holds a seat, which is free again once nothing of it
 	// is left (gone.go).
-	HoldsSeat bool        `json:"holds_seat,omitempty"`
-	gate      *launchGate // the attempt's launch permission (permission.go)
+	HoldsSeat bool `json:"holds_seat,omitempty"`
+	// SeatLocks are the lock folders of its seats here, and SubmittedFrom
+	// the machine that is named in them (seatlock.go).
+	SeatLocks     []SeatLock `json:"seat_locks,omitempty"`
+	SubmittedFrom string     `json:"submitted_from,omitempty"`
+
+	gate *launchGate // the attempt's launch permission (permission.go)
 	// With are the repositories the job builds against (takt run --with),
 	// checked out beside its own, which then sits at RepoPath under the
 	// job's root (gitship.Layout).
@@ -122,6 +127,9 @@ type ExecResult struct {
 	// this job's search path that lacks it.
 	MissingProgram string `json:"missing_program,omitempty"`
 	ToolHere       bool   `json:"tool_here,omitempty"`
+	// SeatLocked is the lock of a seat that somebody else had, so nothing of
+	// the job ran, and nothing of this attempt ever will.
+	SeatLocked *SeatLockedOut `json:"seat_locked,omitempty"`
 	// NoRoom is the disk that was too full for the job, so nothing of it
 	// ran. With LaunchVoid as its InfraError nothing of the attempt ever will.
 	NoRoom        *model.VMDisk `json:"no_room,omitempty"`
@@ -185,6 +193,7 @@ func Probe(name string, freshPower bool) model.Machine {
 		Version:     model.BuildVersion,
 	}
 	m.ProvesGone = true // it answers gone
+	m.LocksSeats = true
 	m.AsksToStart = true
 	m.Tools = toolsHere()
 	if accept, err := acceptLabels(); err == nil {

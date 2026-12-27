@@ -161,6 +161,7 @@ func (s *Store) writeMachine(m model.Machine, rename, existing bool) error {
              'submit_off', machines.data -> 'submit_off',
              'accept_labels', machines.data -> 'accept_labels',
              'accept_labels_set', machines.data -> 'accept_labels_set',
+             'seat_locks', machines.data -> 'seat_locks',
              'command_power', machines.data -> 'command_power',
              '_wake', machines.data -> '_wake',
              '_sleep', machines.data -> '_sleep',
@@ -222,6 +223,7 @@ func (s *Store) RenameMachine(from, to string) error {
 	cur.WindowsVMs, cur.MacOSVMs, cur.LinuxVM = old.WindowsVMs, old.MacOSVMs, old.LinuxVM
 	cur.MacNative = old.MacNative
 	cur.SubmitOff = old.SubmitOff
+	cur.SeatLocks = old.SeatLocks
 	if old.AcceptLabelsSet { // else its worker's own list, if it has one, stands
 		cur.AcceptLabels, cur.AcceptLabelsSet = old.AcceptLabels, true
 	}

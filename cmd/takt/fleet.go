@@ -45,6 +45,7 @@ func runFleet(stateDir string, args []string) {
 		printFleet(s)
 		if st, err := client.Status(context.Background()); err == nil {
 			printWithoutRoom(st.Machines)
+			printSeatLocks(st.Machines)
 		}
 		for _, g := range held {
 			line := fmt.Sprintf("  %s held by %s", model.SeatWords(g.Seats), g.JobID)
@@ -148,6 +149,23 @@ func (o memorySetOptions) change(flagName string, ch *coord.MemorySettingsChange
 		ch.LightFamilies = o.lightFamilies
 	case "heavy-families":
 		ch.HeavyFamilies = o.heavyFamilies
+	}
+}
+
+func printSeatLocks(machines []model.MachineStatus) {
+	for _, m := range machines {
+		for _, l := range m.SeatLocks {
+			seat, folder, _ := strings.Cut(l, "=")
+			now := "free"
+			if state, locked := m.SeatLocked[seat]; !m.Online {
+				now = "not known, it is offline"
+			} else if state.Trouble != "" {
+				now = "can't be taken: " + state.Trouble
+			} else if locked {
+				now = "taken (" + state.Held + ")"
+			}
+			fmt.Printf("  %s seat lock on %s, %s: %s\n", seat, m.Name, folder, now)
+		}
 	}
 }
 

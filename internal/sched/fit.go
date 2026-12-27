@@ -2,6 +2,7 @@ package sched
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -288,8 +289,30 @@ func refuseSeats(m model.Machine, j model.Job) string {
 		return "can't hold a seat: its Takt is too old to say when a job is all gone"
 	case InWindowsVM(m, j), m.OS == "windows" && j.Container != nil:
 		return "can't hold a seat for a job in a VM on this machine"
+	case !m.LocksSeats && slices.ContainsFunc(slices.Collect(maps.Keys(j.Seats)), func(s string) bool { return m.SeatLock(s) != "" }):
+		return "can't take its seat lock: its Takt is too old"
 	}
 	return ""
+}
+
+// SeatLockedState starts the refusal of a machine where somebody has the
+// lock folder of a seat the job needs.
+const SeatLockedState = "its seat lock is taken"
+
+// refuseSeatLock refuses j while a lock of its seats can't be taken on m. A
+// seat it borrows comes with the lock.
+func refuseSeatLock(m model.Machine, j model.Job) Refusal {
+	for _, seat := range slices.Sorted(maps.Keys(j.Seats)) {
+		state, locked := m.SeatLocked[seat]
+		if _, borrowed := j.Borrowed[seat]; !locked || borrowed || m.SeatLock(seat) == "" {
+			continue
+		}
+		if state.Trouble != "" {
+			return Refusal{State: "can't take its " + seat + " seat lock (" + state.Trouble + ")"}
+		}
+		return Refusal{State: SeatLockedState + " (" + seat + ": " + state.Held + ")", Busy: true}
+	}
+	return Refusal{}
 }
 
 // refuseStatic judges cores by the elastic grant: a machine with half of
@@ -499,6 +522,9 @@ var DiskFullState = fmt.Sprintf("has less than %d%% of its disk free", paths.Min
 
 func refuseNow(m model.Machine, u Usage, j model.Job, n model.Needs, now time.Time) Refusal {
 	n = guessedOn(m, j, n)
+	if r := refuseSeatLock(m, j); r != (Refusal{}) {
+		return r
+	}
 	if why := m.CPUStarved(); why != "" {
 		return Refusal{State: "CPU " + why, Busy: true}
 	}

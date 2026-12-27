@@ -610,7 +610,7 @@ func (c *Coordinator) probeRemote(m model.Machine, fresh bool) error {
 func (c *Coordinator) probeRemoteSince(m model.Machine, fresh bool, linkUp time.Time) error {
 	ctx, cancel := context.WithTimeout(context.Background(), ProbeTimeout)
 	probe := func(ctx context.Context, m model.Machine) (model.Machine, error) {
-		return c.remoteFor(m).Probe(ctx, fresh)
+		return c.remoteFor(m).Probe(ctx, fresh, m.SeatLocks...)
 	}
 	if c.probeFn != nil {
 		probe = c.probeFn
@@ -1293,6 +1293,10 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 		req.MemKeepMB, req.MemSafetyMB = sched.KeepFreeMB(m)
 		capMem = j.MemLimitMB
 	}
+	if err := c.addSeatLocks(&req, j, m); err != nil {
+		c.handleInfraFailure(j, m, "find its seats' locks: "+err.Error(), 0)
+		return
+	}
 	if j.RepoID != "" {
 		req.RemoteGitURL = filepath.Join(c.stateDir, "repos", j.RepoID+".git")
 	}
@@ -1560,6 +1564,10 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 	}
 	if res.MissingProgram != "" {
 		c.programMissing(cur, m, res, logFile)
+		return
+	}
+	if res.SeatLocked != nil {
+		c.seatLockTaken(cur, m, *res.SeatLocked, logFile)
 		return
 	}
 	if res.NoRoom != nil && (worker.IsLaunchVoid(res.InfraError) || !cur.RunsOnce() && !cur.Here) {
@@ -2368,6 +2376,9 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 			// AcceptLabels: the labels of the jobs it takes, none for every
 			// job. Never from a machine that isn't trusted, itself included.
 			AcceptLabels *[]string `json:"accept_labels"`
+			// SeatLocks changes the lock folders of seats there, each as
+			// seat=folder, and seat= for none.
+			SeatLocks []string `json:"seat_locks"`
 			// MCP names the agent session that asks, for the log line.
 			MCP string `json:"mcp"`
 		}
@@ -2407,6 +2418,9 @@ func (c *Coordinator) addRoutes(mux *http.ServeMux, remote bool) {
 		}
 		if in.AcceptLabels != nil && err == nil {
 			err = c.SetAcceptLabels(r.PathValue("name"), *in.AcceptLabels, from)
+		}
+		if len(in.SeatLocks) > 0 && err == nil {
+			err = c.SetSeatLocks(r.PathValue("name"), in.SeatLocks, from)
 		}
 		if in.AutoSleepAfterSec != nil && err == nil {
 			err = c.SetAutoSleepAfter(r.PathValue("name"), time.Duration(*in.AutoSleepAfterSec)*time.Second, from)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -43,9 +44,11 @@ func Calls(name string) map[string]link.Command {
 	}
 	calls := map[string]link.Command{
 		// probe [fresh]: the machine as it is now; fresh reads its power
-		// settings again instead of reusing a recent reading.
+		// settings again instead of reusing a recent reading, and each
+		// seat-lock:<seat>=<folder> asks whether that lock can be taken.
 		"probe": func(_ context.Context, args []string, _ io.Reader, _ io.Writer) (any, error) {
-			m := Probe(name, len(args) == 1 && args[0] == "fresh")
+			m := Probe(name, slices.Contains(args, "fresh"))
+			m.SeatLocked = seatLocksNow(args)
 			noteWorkDisk(m.WorkDisk)
 			m.CPUCheck = cpuCheckNow(m)
 			m.Readiness = append(m.Readiness, cpuNotes(m)...)

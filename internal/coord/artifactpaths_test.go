@@ -135,11 +135,11 @@ func TestAttachedSubdirJobGetsArtifactsFromItsSubmitDirectory(t *testing.T) {
 	if err != nil || aj.AttachedTo != orig.ID {
 		t.Fatalf("%+v %v", aj, err)
 	}
-	_, _, data, err := c.collectArtifacts(ctx, m, orig)
+	_, _, archive, err := c.collectArtifacts(ctx, m, orig)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.finishJobSharing(orig.ID, model.StateDone, 0, 1, 1, 1, "", "", m, data)
+	c.finishJobSharing(orig.ID, model.StateDone, 0, 1, 1, 1, "", "", m, archive)
 	done, _ := client.Wait(ctx, aj.ID)
 	if w, err := client.DeliverArtifacts(ctx, done); err != nil || len(w) != 1 {
 		t.Fatalf("%q %v", w, err)

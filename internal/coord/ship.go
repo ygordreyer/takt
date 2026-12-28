@@ -141,35 +141,38 @@ var shipBundleWriter = gitship.WriteStoreBundle
 // collectArtifacts gets j's declared artifact paths/globs from the worker's
 // job checkout and writes them into the submitter's WorkDir, or keeps them
 // for the submitter's client to write (keepsArtifacts; kept is true then).
-// data is the tarball, for the jobs attached to j (shareArtifacts).
-func (c *Coordinator) collectArtifacts(ctx context.Context, m model.Machine, j model.Job) (files []string, kept bool, data []byte, err error) {
+// archive is the file the tarball is in, for the jobs attached to j
+// (shareArtifacts), "" when nothing came back; the caller removes it.
+func (c *Coordinator) collectArtifacts(ctx context.Context, m model.Machine, j model.Job) (files []string, kept bool, archive string, err error) {
 	if len(j.Artifacts) == 0 || j.WorkDir == "" {
-		return nil, false, nil, nil
+		return nil, false, "", nil
 	}
 	if j.Here {
-		return nil, false, nil, nil // it ran in WorkDir, so its files are already in place
+		return nil, false, "", nil // it ran in WorkDir, so its files are already in place
 	}
 	// The worker sends matching files back as a gzipped tar.
 	repoID, jobID := "", ""
 	if j.SnapshotRef != "" && j.RepoID != "" {
 		repoID, jobID = j.RepoID, j.ID
 	}
-	data, err = c.remoteFor(m).CollectArtifacts(ctx, repoID, jobID, j.WorkDir, workerArtifactPatterns(j))
+	archive, err = c.newArchive(func(out io.Writer) error {
+		return c.remoteFor(m).CollectArtifacts(ctx, repoID, jobID, j.WorkDir, workerArtifactPatterns(j), out)
+	})
 	if err != nil {
-		return nil, false, nil, fmt.Errorf("collect artifacts from %s: %w", m.Name, err)
+		return nil, false, "", fmt.Errorf("collect artifacts from %s: %w", m.Name, err)
 	}
-	if data, err = artifactsFromSubmitDir(j, data); err != nil {
-		return nil, false, nil, fmt.Errorf("artifacts from %s: %w", m.Name, err)
+	if archive, err = c.artifactsFromSubmitDir(j, archive); err != nil {
+		return nil, false, "", fmt.Errorf("artifacts from %s: %w", m.Name, err)
 	}
-	if len(data) == 0 {
-		return nil, false, nil, nil
+	if archive == "" {
+		return nil, false, "", nil
 	}
 	if c.keepsArtifacts(j) {
-		files, err := c.keepArtifacts(j.ID, data)
-		return files, true, data, err
+		files, err := c.keepArtifacts(j.ID, archive)
+		return files, true, archive, err
 	}
-	files, err = writeArtifacts(j.WorkDir, data)
-	return files, false, data, err
+	files, err = writeArtifacts(j.WorkDir, archive)
+	return files, false, archive, err
 }
 
 // writeArtifact puts an artifact the job made at rel under destRoot,

@@ -32,6 +32,16 @@ func artifactsTar(t *testing.T, files map[string]string) []byte {
 	return buf.Bytes()
 }
 
+// artifactsFile is artifactsTar in a file, as the coordinator has it.
+func artifactsFile(t *testing.T, files map[string]string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "artifacts.tar.gz")
+	if err := os.WriteFile(p, artifactsTar(t, files), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 // On a system install the coordinator, Takt's own account, can't write
 // into the submitter's home: it keeps the artifacts, never touching the
 // checkout, and the client, running as the person, writes them there.
@@ -53,7 +63,7 @@ func TestArtifactsKeptForTheClientWhenTheServiceCantWriteTheHome(t *testing.T) {
 
 	checkout := t.TempDir()
 	j := model.Job{ID: "20261201-190411-d0c5fd09", WorkDir: checkout, Artifacts: []string{"gallery/*/tiles/*"}}
-	data := artifactsTar(t, map[string]string{"gallery/sheets/tiles/a.png": "png-a", "../escape": "no", "gallery/sheets/tiles/b.png": "png-b"})
+	archive := artifactsFile(t, map[string]string{"gallery/sheets/tiles/a.png": "png-a", "../escape": "no", "gallery/sheets/tiles/b.png": "png-b"})
 
 	// The service: the checkout is a home it may not write.
 	if err := os.Chmod(checkout, 0o500); err != nil {
@@ -63,7 +73,7 @@ func TestArtifactsKeptForTheClientWhenTheServiceCantWriteTheHome(t *testing.T) {
 	if !c.keepsArtifacts(j) {
 		t.Fatal("a system install's coordinator would write into the home")
 	}
-	files, err := c.keepArtifacts(j.ID, data)
+	files, err := c.keepArtifacts(j.ID, archive)
 	slices.Sort(files)
 	if err != nil || !slices.Equal(files, []string{"gallery/sheets/tiles/a.png", "gallery/sheets/tiles/b.png"}) {
 		t.Fatalf("kept %q, %v", files, err)
@@ -107,7 +117,7 @@ func TestArtifactsWrittenByAPerUserCoordinator(t *testing.T) {
 		t.Fatal("artifacts for a job from another machine aren't kept for its client")
 	}
 	dir := t.TempDir()
-	written, err := writeArtifacts(dir, artifactsTar(t, map[string]string{"renders/demo.mp4": "mp4"}))
+	written, err := writeArtifacts(dir, artifactsFile(t, map[string]string{"renders/demo.mp4": "mp4"}))
 	if err != nil || len(written) != 1 {
 		t.Fatalf("%q %v", written, err)
 	}

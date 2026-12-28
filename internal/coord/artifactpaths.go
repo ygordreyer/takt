@@ -2,9 +2,9 @@ package coord
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -59,17 +59,31 @@ func workerArtifactPatterns(j model.Job) []string {
 // artifactsFromSubmitDir rewrites a worker's artifacts tarball, whose paths
 // are from the checkout's root, to paths from the directory j was
 // submitted from. Files outside it are left out: they would land outside
-// the directory the client writes into.
-func artifactsFromSubmitDir(j model.Job, data []byte) ([]byte, error) {
+// the directory the client writes into. The file it returns takes the
+// place of archive, which it removes.
+func (c *Coordinator) artifactsFromSubmitDir(j model.Job, archive string) (string, error) {
 	sub := artifactSubdir(j)
-	if sub == "" || len(data) == 0 {
-		return data, nil
+	if sub == "" || archive == "" {
+		return archive, nil
 	}
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
+	defer os.Remove(archive)
+	return c.newArchive(func(out io.Writer) error {
+		return repackArtifacts(archive, sub, out)
+	})
+}
+
+// repackArtifacts writes to out the files of archive under sub, with paths
+// from there: nothing when there are none.
+func repackArtifacts(archive, sub string, out io.Writer) error {
+	f, err := os.Open(archive)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz := gzip.NewWriter(out)
 	tw := tar.NewWriter(gz)
 	n := 0
-	err := eachArtifact(bytes.NewReader(data), func(rel string, size int64, body io.Reader) error {
+	err = eachArtifact(f, func(rel string, size int64, body io.Reader) error {
 		rel = filepath.ToSlash(rel)
 		if !strings.HasPrefix(rel, sub+"/") {
 			return nil
@@ -81,17 +95,11 @@ func artifactsFromSubmitDir(j model.Job, data []byte) ([]byte, error) {
 		_, err := io.Copy(tw, body)
 		return err
 	})
-	if err != nil {
-		return nil, err
+	if err != nil || n == 0 {
+		return err
 	}
 	if err := tw.Close(); err != nil {
-		return nil, err
+		return err
 	}
-	if err := gz.Close(); err != nil {
-		return nil, err
-	}
-	if n == 0 {
-		return nil, nil
-	}
-	return buf.Bytes(), nil
+	return gz.Close()
 }

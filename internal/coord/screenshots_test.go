@@ -71,9 +71,9 @@ func TestAFailedRunBringsBackTheScreenshotsItsLogNames(t *testing.T) {
 		}
 	}
 	tail := "Failure:\n[Screenshot Image]: /work/tmp/screenshots/failures_test_x.png\n"
-	data, wanted, hints := c.failedRunArtifacts(ctx, model.Machine{Name: "workstation"}, j, tail, io.Discard)
-	if len(data) == 0 || len(hints) != 0 {
-		t.Fatalf("data %d bytes, hints %q", len(data), hints)
+	archive, wanted, hints := c.failedRunArtifacts(ctx, model.Machine{Name: "workstation"}, j, tail, io.Discard)
+	if archive == "" || len(hints) != 0 {
+		t.Fatalf("archive %q, hints %q", archive, hints)
 	}
 	if !slices.Equal(wanted, []string{"log/test.log", "tmp/screenshots/failures_test_x.png"}) {
 		t.Fatalf("wanted %q", wanted)
@@ -96,7 +96,7 @@ func TestAFailedRunBringsBackTheScreenshotsItsLogNames(t *testing.T) {
 
 	// A --here job ran in its checkout: nothing to bring back.
 	j.Here = true
-	if data, _, hints := c.failedRunArtifacts(ctx, model.Machine{Name: "workstation"}, j, tail, io.Discard); data != nil || hints != nil {
-		t.Fatalf("--here: %d bytes, %q", len(data), hints)
+	if archive, _, hints := c.failedRunArtifacts(ctx, model.Machine{Name: "workstation"}, j, tail, io.Discard); archive != "" || hints != nil {
+		t.Fatalf("--here: %q, %q", archive, hints)
 	}
 }

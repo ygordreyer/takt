@@ -48,13 +48,13 @@ func screenshotPaths(log string) []string {
 }
 
 // bringBackArtifacts collects j's artifacts from m, says in its log what
-// came back, and returns the files and the tarball for the jobs attached
-// to it.
-func (c *Coordinator) bringBackArtifacts(ctx context.Context, m model.Machine, j model.Job, logFile io.Writer) (collected []string, data []byte, err error) {
+// came back, and returns the files and the tarball's file for the jobs
+// attached to it (the caller removes it).
+func (c *Coordinator) bringBackArtifacts(ctx context.Context, m model.Machine, j model.Job, logFile io.Writer) (collected []string, archive string, err error) {
 	if len(j.Artifacts) == 0 {
-		return nil, nil, nil
+		return nil, "", nil
 	}
-	collected, kept, data, err := c.collectArtifacts(ctx, m, j)
+	collected, kept, archive, err := c.collectArtifacts(ctx, m, j)
 	switch {
 	case err != nil:
 		_, _ = fmt.Fprintf(logFile, "\ntakt: warning collecting artifacts: %v\n", err)
@@ -63,16 +63,16 @@ func (c *Coordinator) bringBackArtifacts(ctx context.Context, m model.Machine, j
 	case len(collected) > 0:
 		_, _ = fmt.Fprintf(logFile, "\ntakt: collected %d artifact(s): %s\n", len(collected), strings.Join(collected, ", "))
 	}
-	return collected, data, err
+	return collected, archive, err
 }
 
 // failedRunArtifacts brings back what a failed job declared and the
 // screenshots its log names. wanted is its artifact patterns with those
 // screenshots added; hints say how to get the screenshots that didn't come
 // back. A --here job ran in its own checkout, where they already are.
-func (c *Coordinator) failedRunArtifacts(ctx context.Context, m model.Machine, j model.Job, tail string, logFile io.Writer) (data []byte, wanted, hints []string) {
+func (c *Coordinator) failedRunArtifacts(ctx context.Context, m model.Machine, j model.Job, tail string, logFile io.Writer) (archive string, wanted, hints []string) {
 	if j.Here || j.WorkDir == "" {
-		return nil, j.Artifacts, nil
+		return "", j.Artifacts, nil
 	}
 	shots := screenshotPaths(tail)
 	wanted = slices.Clone(j.Artifacts)
@@ -82,11 +82,11 @@ func (c *Coordinator) failedRunArtifacts(ctx context.Context, m model.Machine, j
 		}
 	}
 	if len(wanted) == 0 {
-		return nil, nil, nil
+		return "", nil, nil
 	}
 	aj := j
 	aj.Artifacts = wanted
-	collected, data, _ := c.bringBackArtifacts(ctx, m, aj, logFile)
+	collected, archive, _ := c.bringBackArtifacts(ctx, m, aj, logFile)
 	var missing []string
 	for _, s := range shots {
 		if !slices.Contains(collected, s) {
@@ -96,7 +96,7 @@ func (c *Coordinator) failedRunArtifacts(ctx context.Context, m model.Machine, j
 	if len(missing) > 0 {
 		hints = append(hints, fmt.Sprintf("the log names screenshots Takt couldn't bring back (%s): run it again with --artifact '%s/*'", missing[0], path.Dir(missing[0])))
 	}
-	return data, wanted, hints
+	return archive, wanted, hints
 }
 
 // logTail is the last n bytes of the log at path, "" when there is none.

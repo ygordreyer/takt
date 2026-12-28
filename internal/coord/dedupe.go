@@ -191,17 +191,17 @@ func (c *Coordinator) endAttachedLocked(orig model.Job) {
 // as if it had made them: kept under its own id for its client to write
 // into its own checkout, or written there by a coordinator that runs as
 // the submitter (keepsArtifacts).
-func (c *Coordinator) shareArtifacts(aj model.Job, data []byte) error {
-	if len(data) == 0 || len(aj.Artifacts) == 0 || aj.Here || aj.WorkDir == "" {
+func (c *Coordinator) shareArtifacts(aj model.Job, archive string) error {
+	if archive == "" || len(aj.Artifacts) == 0 || aj.Here || aj.WorkDir == "" {
 		return nil
 	}
 	if c.keepsArtifacts(aj) {
-		_, err := c.keepArtifacts(aj.ID, data)
+		_, err := c.keepArtifacts(aj.ID, archive)
 		return err
 	}
 	if st, err := os.Stat(aj.WorkDir); err != nil || !st.IsDir() {
 		return fmt.Errorf("%s isn't a folder here", aj.WorkDir)
 	}
-	_, err := writeArtifacts(aj.WorkDir, data)
+	_, err := writeArtifacts(aj.WorkDir, archive)
 	return err
 }

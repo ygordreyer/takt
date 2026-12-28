@@ -3,7 +3,7 @@ package coord
 import (
 	"archive/tar"
 	"bufio"
-	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -49,19 +49,15 @@ func (c *Coordinator) artifactPath(jobID string) string {
 	return filepath.Join(c.stateDir, "artifacts", jobID+".tar.gz")
 }
 
-// keepArtifacts stores a job's artifacts (a gzipped tar) for its client
-// and returns the files in it; old ones nobody fetched go.
-func (c *Coordinator) keepArtifacts(jobID string, data []byte) ([]string, error) {
-	if !artifactJobID.MatchString(jobID) {
-		return nil, fmt.Errorf("bad job id %q", jobID)
-	}
-	names, err := artifactNames(data)
-	if err != nil {
-		return nil, err
-	}
+// newArchive returns a file that holds what write wrote, a job's artifacts
+// as a gzipped tar, or "" when it wrote nothing. A job's artifacts can be
+// gigabytes, so the coordinator has them on disk and never in its memory.
+// The caller removes the file. It is beside the kept ones, and files there
+// that nobody fetched, or that a killed coordinator left, go once old.
+func (c *Coordinator) newArchive(write func(io.Writer) error) (string, error) {
 	dir := filepath.Join(c.stateDir, "artifacts")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+		return "", err
 	}
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
@@ -70,17 +66,58 @@ func (c *Coordinator) keepArtifacts(jobID string, data []byte) ([]string, error)
 			}
 		}
 	}
-	tmp := c.artifactPath(jobID) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.CreateTemp(dir, "incoming-*.tmp") // 0600
+	if err != nil {
+		return "", err
+	}
+	err = write(f)
+	st, statErr := f.Stat()
+	err = cmp.Or(err, statErr, f.Close())
+	if err != nil || st.Size() == 0 {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// keepArtifacts keeps a job's artifacts, the gzipped tar in archive, for
+// its client and returns the files in it. archive stays its caller's.
+func (c *Coordinator) keepArtifacts(jobID, archive string) ([]string, error) {
+	if !artifactJobID.MatchString(jobID) {
+		return nil, fmt.Errorf("bad job id %q", jobID)
+	}
+	names, err := artifactNames(archive)
+	if err != nil {
 		return nil, err
+	}
+	// Another name for the same file where the disk has those, else a copy.
+	tmp := c.artifactPath(jobID) + ".tmp"
+	_ = os.Remove(tmp)
+	if err := os.Link(archive, tmp); err != nil {
+		if tmp, err = c.newArchive(func(out io.Writer) error {
+			f, err := os.Open(archive)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			_, err = io.Copy(out, f)
+			return err
+		}); err != nil {
+			return nil, err
+		}
 	}
 	return names, os.Rename(tmp, c.artifactPath(jobID))
 }
 
 // artifactNames are the regular files in an artifacts tarball.
-func artifactNames(data []byte) ([]string, error) {
+func artifactNames(archive string) ([]string, error) {
+	f, err := os.Open(archive)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
 	var names []string
-	err := eachArtifact(bytes.NewReader(data), func(rel string, _ int64, _ io.Reader) error {
+	err = eachArtifact(f, func(rel string, _ int64, _ io.Reader) error {
 		names = append(names, rel)
 		return nil
 	})
@@ -122,9 +159,15 @@ func eachArtifact(r io.Reader, fn func(rel string, size int64, body io.Reader) e
 	}
 }
 
-// writeArtifacts writes an artifacts tarball's files under destRoot.
-func writeArtifacts(destRoot string, data []byte) ([]string, error) {
-	return writeArtifactsFrom(destRoot, bytes.NewReader(data))
+// writeArtifacts writes the files of the artifacts tarball in archive
+// under destRoot.
+func writeArtifacts(destRoot, archive string) ([]string, error) {
+	f, err := os.Open(archive)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return writeArtifactsFrom(destRoot, f)
 }
 
 // writeArtifactsFrom writes the files of an artifacts tarball read from r

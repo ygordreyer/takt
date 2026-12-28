@@ -220,8 +220,8 @@ func TestAttachedJobsGetTheArtifactsInTheirOwnCheckout(t *testing.T) {
 
 	// The run ends; its artifacts came back, and one more identical job
 	// attaches while they did (the original is still running).
-	data := artifactsTar(t, map[string]string{"gallery/sheets-x/tiles/a.png": "tile-a"})
-	if _, err := c.keepArtifacts(orig.ID, data); err != nil {
+	archive := artifactsFile(t, map[string]string{"gallery/sheets-x/tiles/a.png": "tile-a"})
+	if _, err := c.keepArtifacts(orig.ID, archive); err != nil {
 		t.Fatal(err)
 	}
 	lateDir := t.TempDir()
@@ -236,7 +236,7 @@ func TestAttachedJobsGetTheArtifactsInTheirOwnCheckout(t *testing.T) {
 		waited <- j
 	}()
 	time.Sleep(50 * time.Millisecond)
-	c.finishJobSharing(orig.ID, model.StateDone, 0, 100, 1, 1, "", "", model.Machine{Name: "workstation"}, data)
+	c.finishJobSharing(orig.ID, model.StateDone, 0, 100, 1, 1, "", "", model.Machine{Name: "workstation"}, archive)
 
 	// The waiting client: the result, then the artifacts in its checkout.
 	var done model.Job
@@ -286,7 +286,7 @@ func TestPerUserCoordinatorWritesAnAttachedJobsArtifacts(t *testing.T) {
 		t.Fatalf("%+v %v", aj, err)
 	}
 	c.finishJobSharing(orig.ID, model.StateDone, 0, 100, 1, 1, "", "", model.Machine{Name: "workstation"},
-		artifactsTar(t, map[string]string{"gallery/sheets-x/tiles/a.png": "tile-a"}))
+		artifactsFile(t, map[string]string{"gallery/sheets-x/tiles/a.png": "tile-a"}))
 	if readTile(t, dir) != "tile-a" {
 		t.Fatal("the attached job's checkout has no tile")
 	}

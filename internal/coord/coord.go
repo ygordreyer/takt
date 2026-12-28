@@ -1594,6 +1594,7 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 	cur.OOMKills = res.OOMKills
 	if res.ExitCode == 0 {
 		_, artifacts, _ := c.bringBackArtifacts(ctx, m, j, logFile)
+		defer os.Remove(artifacts)
 		peak := res.PeakMemMB
 		if res.OOMKills > 0 && capMem > peak {
 			// It passed with processes killed at its cap: it needed the
@@ -1613,6 +1614,7 @@ func (c *Coordinator) completeJobExecution(ctx context.Context, j model.Job, m m
 		failReason = fmt.Sprintf("exit %d", res.ExitCode)
 	}
 	artifacts, wanted, hints := c.failedRunArtifacts(ctx, m, j, logTail(j.LogPath, 64<<10), logFile)
+	defer os.Remove(artifacts)
 	if len(hints) > 0 || len(wanted) > len(j.Artifacts) {
 		if latest, ok, _ := c.store.GetJob(j.ID); ok {
 			latest.FailHints = hints
@@ -1755,12 +1757,12 @@ func (c *Coordinator) handleInfraFailure(j model.Job, m model.Machine, reason st
 }
 
 func (c *Coordinator) finishJob(jobID string, state model.JobState, exitCode, peakMemMB int, avgCores, peakCores float64, reason, wasteCause string, m model.Machine) {
-	c.finishJobSharing(jobID, state, exitCode, peakMemMB, avgCores, peakCores, reason, wasteCause, m, nil)
+	c.finishJobSharing(jobID, state, exitCode, peakMemMB, avgCores, peakCores, reason, wasteCause, m, "")
 }
 
-// finishJobSharing is finishJob for a run whose artifacts (a gzipped tar)
-// the jobs attached to it get as well.
-func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitCode, peakMemMB int, avgCores, peakCores float64, reason, wasteCause string, m model.Machine, artifacts []byte) {
+// finishJobSharing is finishJob for a run whose artifacts (a gzipped tar's
+// file, "" for none) the jobs attached to it get as well.
+func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitCode, peakMemMB int, avgCores, peakCores float64, reason, wasteCause string, m model.Machine, artifacts string) {
 	m = c.hostOf(m) // history, sizing and failures count against the physical machine
 	if j, ok, _ := c.store.GetJob(jobID); ok {
 		_ = os.Remove(attachOffsetPath(j.LogPath)) // the job is over; nothing attaches again

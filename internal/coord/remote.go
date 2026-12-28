@@ -160,11 +160,9 @@ func (r remote) ReceiveSnapshot(ctx context.Context, repoID string, refs []strin
 	return r.hub.Call(ctx, r.name, r.job.call(append([]string{"receive-snapshot", repoID}, refs...)...), bundle, nil, nil)
 }
 
-// CollectArtifacts returns a gzipped tar of the files matching patterns in
-// job jobID's checkout of repoID on the worker, or in workDir for a job
-// that ran in place.
-func (r remote) CollectArtifacts(ctx context.Context, repoID, jobID, workDir string, patterns []string) ([]byte, error) {
-	var out bytes.Buffer
-	err := r.hub.Call(ctx, r.name, append([]string{"collect-artifacts", repoID, jobID, workDir}, patterns...), nil, &out, nil)
-	return out.Bytes(), err
+// CollectArtifacts streams to out a gzipped tar of the files matching
+// patterns in job jobID's checkout of repoID on the worker, or in workDir
+// for a job that ran in place: nothing when no file matches.
+func (r remote) CollectArtifacts(ctx context.Context, repoID, jobID, workDir string, patterns []string, out io.Writer) error {
+	return r.hub.Call(ctx, r.name, append([]string{"collect-artifacts", repoID, jobID, workDir}, patterns...), nil, out, nil)
 }

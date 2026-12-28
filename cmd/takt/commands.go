@@ -236,6 +236,10 @@ func defineProtectFlags(fs *flag.FlagSet) *bool {
 	return fs.Bool("self", false, "Protect the agent session that runs this command")
 }
 
+func defineCancelFlags(fs *flag.FlagSet) *bool {
+	return fs.Bool("if-queued", false, "Only while it waits in the queue")
+}
+
 func defineDrainFlags(fs *flag.FlagSet) *bool {
 	return fs.Bool("cancel", false, "Start jobs again now")
 }
@@ -327,8 +331,13 @@ var commands = []*command{
 		name: "cancel", group: "Jobs",
 		summary: "Cancel a job",
 		about:   "Cancel a job.",
-		details: "A queued job leaves the queue. A running one gets TERM, then KILL 10 seconds later.",
-		usage:   []string{"takt cancel ID"},
+		details: "A queued job leaves the queue. A running one gets TERM, then KILL 10 seconds later." +
+			"\n\nWith --if-queued it cancels only a job that waits in the queue, and leaves one alone that a machine has already, whether its command began or not. Exit 0 says it is out of the queue and won't run; asked again, it says so again. Exit 76 says it was left alone or was over, 3 that there is no such job, and 4 that no coordinator answered within 30 seconds: the job may be out of the queue all the same, so ask again." +
+			"\n\nA job with --rerun before-start or never that --if-queued cancelled has not run at all. One with --rerun always may be back in the queue after a run that its machine cut short." +
+			"\n\nA takt without this option exits 2 and cancels nothing.",
+		usage:   []string{"takt cancel [--if-queued] ID"},
+		options: []optionGroup{{"Which", []string{"if-queued"}}},
+		flags:   func(fs *flag.FlagSet) { defineCancelFlags(fs) },
 	},
 	{
 		name: "artifacts", group: "Jobs",

@@ -191,6 +191,11 @@ type notFoundError struct{ msg string }
 
 func (e notFoundError) Error() string { return e.msg }
 
+// noAnswerError is a call that no coordinator answered in time.
+type noAnswerError struct{ msg string }
+
+func (e noAnswerError) Error() string { return e.msg }
+
 // isNotFound says whether the coordinator's err says it has no such job,
 // machine or join code.
 func isNotFound(err error) bool {
@@ -260,6 +265,7 @@ func wrapNotFound(msg string, detail error) error {
 func explain(err error) (msg string, code int) {
 	var usage usageError
 	var notFound notFoundError
+	var noAnswer noAnswerError
 	var skew *coord.SkewError
 	var refused *coord.RefusedError
 	var gone waitGoneError
@@ -270,6 +276,8 @@ func explain(err error) (msg string, code int) {
 		return usage.msg, exitUsage
 	case errors.As(err, &notFound):
 		return notFound.msg, exitNotFound
+	case errors.As(err, &noAnswer):
+		return noAnswer.msg, exitUnreachable
 	case errors.Is(err, coord.ErrNotJoined):
 		return err.Error(), exitUnreachable
 	case errors.As(err, &skew):
@@ -573,7 +581,8 @@ const exitCodesText = `takt exits with:
        its rerun policy keeps Takt from running it again; or takt run
        stopped waiting and can't tell whether it started or still will,
        as it does, like takt wait and takt logs -f, when the coordinator
-       hasn't answered for 30 minutes
+       hasn't answered for 30 minutes. From takt cancel --if-queued: a
+       machine has the job already, or it is over, so it was left alone
   130  you interrupted it (Ctrl-C)
   143  it was ended by SIGTERM
 

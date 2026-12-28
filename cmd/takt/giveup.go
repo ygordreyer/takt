@@ -41,6 +41,23 @@ func giveUp(stateDir, id, why string) bool {
 	return false
 }
 
+// cancelQueued takes job id out of the queue, or says why it left it
+// alone. The coordinator decides that in one step with placing the job.
+func cancelQueued(ctx context.Context, client *coord.Client, id string) (left string, err error) {
+	outcome, err := client.Withdraw(ctx, id, false)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return "", wrapped{error: noAnswerError{msg: "no coordinator answered, so " + id + " may still run, or may be out of the queue. Ask again."}, detail: err}
+	case err != nil:
+		return "", jobErr(id, err)
+	case outcome == coord.WithdrawnNow:
+		return "", nil
+	case outcome == coord.WithdrawEnded:
+		return "it was over already", nil
+	}
+	return "a machine has it already", nil
+}
+
 // exitUnknown ends the command when job id may have started, or still may.
 func exitUnknown(id, why string) {
 	fmt.Fprintf(os.Stderr, "takt: %s may have started, or may still run (exit %d): %s. See takt wait %s before you run it again.\n", id, model.ExitJobInterrupted, why, id)

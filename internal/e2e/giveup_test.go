@@ -231,6 +231,79 @@ func TestWithdrawRacesAnOpening(t *testing.T) {
 	t.Logf("%v", seen)
 }
 
+// takt cancel --if-queued against a machine that opens for the job: exit 0
+// and a command that ran never go together, and what it leaves alone ends
+// as if nobody had asked.
+func TestCancelIfQueuedRacesTheStart(t *testing.T) {
+	f := newFleet(t, "m1")
+	seed := time.Now().UnixNano()
+	rnd := rand.New(rand.NewSource(seed))
+	seen := map[int]int{}
+	var cancelled []string
+	for round := range (races(60) + 9) / 10 {
+		f.must(f.takt("machine", "set", "m1", "--jobs", "off"))
+		type race struct {
+			name, id, said string
+			code           int
+		}
+		all := make([]race, 10)
+		for i := range all {
+			name := fmt.Sprintf("q%d-%d", round, i)
+			policy := []string{model.RerunBeforeStart, model.RerunNever, model.RerunAlways}[i%3]
+			all[i] = race{name: name, id: f.submit(f.hit(name), "--rerun", policy, "--name", name, "--mem", "64M")}
+		}
+		open := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range all {
+			// The first is asked for before the machine opens.
+			after := time.Duration(rnd.Intn(400)) * time.Millisecond
+			if i == 0 {
+				_, all[i].said, all[i].code = f.takt("cancel", "--if-queued", all[i].id)
+				continue
+			}
+			wg.Go(func() {
+				<-open
+				time.Sleep(after)
+				_, all[i].said, all[i].code = f.takt("cancel", "--if-queued", all[i].id)
+			})
+		}
+		close(open)
+		f.must(f.takt("machine", "set", "m1", "--jobs", "on"))
+		wg.Wait()
+		if all[0].code != 0 {
+			t.Errorf("%s waited and was left: exit %d: %s", all[0].name, all[0].code, all[0].said)
+		}
+		for _, r := range all {
+			seen[r.code]++
+			ran, state := 1, model.StateDone
+			switch r.code {
+			case 0:
+				ran, state = 0, model.StateCancelled
+				cancelled = append(cancelled, r.name)
+			case model.ExitJobInterrupted:
+			default:
+				t.Errorf("seed %d: %s: exit %d: %s", seed, r.name, r.code, r.said)
+				continue
+			}
+			end := f.wait(r.id)
+			if n := f.count(r.name); n != ran || end.State != state {
+				t.Errorf("seed %d: %s: exit %d, ended %s and ran %d times", seed, r.name, r.code, end.State, n)
+			}
+			if _, said, code := f.takt("cancel", "--if-queued", r.id); code != r.code {
+				t.Errorf("%s: exit %d, asked again %d: %s", r.name, r.code, code, said)
+			}
+		}
+	}
+	// A late start would show by now.
+	time.Sleep(3 * time.Second)
+	for _, name := range cancelled {
+		if n := f.count(name); n != 0 {
+			t.Errorf("seed %d: %s ran %d times after it was cancelled", seed, name, n)
+		}
+	}
+	t.Logf("exits: %v", seen)
+}
+
 // A signal that comes while the job's output is on its way still gets an
 // answer. Nobody reads the output here, so the command stands still in it.
 func TestSignalWhileTheResultArrives(t *testing.T) {

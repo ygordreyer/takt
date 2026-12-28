@@ -1462,8 +1462,25 @@ func tailOf(s string, n int) string {
 }
 
 func runCancel(stateDir string, args []string) {
-	id := oneArg("cancel", args, "give the job's ID")
+	fs := newFlags("cancel")
+	ifQueued := defineCancelFlags(fs)
+	parseFlags("cancel", fs, args)
+	id := oneArg("cancel", fs.Args(), "give the job's ID, after any option")
 	client := coord.NewClient(stateDir)
+	if *ifQueued {
+		ctx, cancel := context.WithTimeout(context.Background(), giveUpWait)
+		defer cancel()
+		left, err := cancelQueued(ctx, client, id)
+		if err != nil {
+			fatal(err)
+		}
+		if left != "" {
+			fmt.Fprintf(os.Stderr, "takt: left %s alone (exit %d): %s\n", id, model.ExitJobInterrupted, left)
+			os.Exit(model.ExitJobInterrupted)
+		}
+		fmt.Printf("cancelled %s: it was in the queue and won't run\n", id)
+		return
+	}
 	ctx, attended := attend(context.Background(), client, id)
 	defer attended()
 	if err := client.Cancel(ctx, id); err != nil {

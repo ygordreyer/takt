@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"takt.now/takt/internal/coord"
 	"takt.now/takt/internal/model"
@@ -367,5 +369,67 @@ func TestASkewIsNotAMissingMachine(t *testing.T) {
 	}
 	if err := machineErr("gpubox", skew); err != skew {
 		t.Fatalf("machineErr replaced a skew with %v", err)
+	}
+}
+
+// takt cancel --if-queued answers with its exit code: cancelled, left
+// alone, or nobody knows.
+func TestCancelIfQueuedSaysWhatBecameOfTheJob(t *testing.T) {
+	stateDir := shortStateDir(t)
+	sock := coord.SocketPath(stateDir)
+	_ = os.MkdirAll(filepath.Dir(sock), 0o700)
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cancelled atomic.Bool
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, what, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/jobs/"), "/")
+		switch {
+		case what == "cancel" || r.URL.RawQuery != "":
+			cancelled.Store(true)
+		case what == "withdraw" && id == "nope":
+			http.Error(w, "job nope not found", 500)
+		case what == "withdraw" && id == "broken":
+			http.Error(w, "disk I/O error", 500)
+		case what == "withdraw":
+			_ = json.NewEncoder(w).Encode(coord.WithdrawResult{Outcome: id})
+		}
+	})}
+	go srv.Serve(l)
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"--if-queued", coord.WithdrawnNow}, exitOK, "won't run"},
+		{[]string{"--if-queued", coord.WithdrawStarted}, model.ExitJobInterrupted, "a machine has it already"},
+		{[]string{"--if-queued", coord.WithdrawEnded}, model.ExitJobInterrupted, "it was over already"},
+		{[]string{"--if-queued", "nope"}, exitNotFound, "there's no job nope"},
+		{[]string{"--if-queued", "broken"}, exitFailed, "disk I/O error"},
+		{[]string{"--if-queued"}, exitUsage, "give the job's ID"},
+		{[]string{"withdrawn", "--if-queued"}, exitUsage, "give the job's ID"},
+		{[]string{"--if-waiting", "withdrawn"}, exitUsage, "there's no option --if-waiting"},
+	} {
+		out, errOut, code := runTakt(t, stateDir, append([]string{"cancel"}, tc.args...)...)
+		if code != tc.code || !strings.Contains(out+errOut, tc.want) {
+			t.Errorf("takt cancel %s: exit %d (want %d)\n%s%s", strings.Join(tc.args, " "), code, tc.code, out, errOut)
+		}
+	}
+	if cancelled.Load() {
+		t.Error("a job was cancelled whatever its state")
+	}
+
+	// Nobody answers: never the code that says it was left alone.
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	left, err := cancelQueued(ctx, coord.NewClient(shortStateDir(t)), "x")
+	if err == nil || left != "" {
+		t.Fatalf("left %q, %v", left, err)
+	}
+	if msg, code := explain(err); code != exitUnreachable || !strings.Contains(msg, "may still run") {
+		t.Errorf("no answer: exit %d, %s", code, msg)
 	}
 }

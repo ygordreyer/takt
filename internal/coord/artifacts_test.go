@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -177,5 +178,76 @@ func TestNoArtifactsInAnEmptyStream(t *testing.T) {
 	written, err := writeArtifactsFrom(t.TempDir(), bytes.NewReader(nil))
 	if err != nil || len(written) != 0 {
 		t.Fatalf("%q %v", written, err)
+	}
+}
+
+// damagedArtifacts are archives of one file whose tar reads to its end:
+// only the gzip around it says what is wrong.
+func damagedArtifacts(t *testing.T) map[string][]byte {
+	t.Helper()
+	whole := artifactsTar(t, map[string]string{"out/a.txt": "tile-a"})
+	sum := slices.Clone(whole)
+	sum[len(sum)-8] ^= 0xff // the checksum: 4 bytes, then the length
+	size := slices.Clone(whole)
+	size[len(size)-1] ^= 0xff
+	return map[string][]byte{"another checksum": sum, "another length": size, "cut before its end": whole[:len(whole)-8]}
+}
+
+// An archive damaged on its way or on the disk is an error, never files
+// that pass for the job's own.
+func TestDamagedArtifactsAreAnError(t *testing.T) {
+	for name, data := range damagedArtifacts(t) {
+		t.Run("coordinator, "+name, func(t *testing.T) {
+			for _, keep := range []bool{false, true} {
+				c, err := New(Config{StateDir: socketDir(t)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+				c.alwaysKeepArtifacts = keep
+				calls := testWorkerCalls("workstation")
+				calls["collect-artifacts"] = func(_ context.Context, _ []string, _ io.Reader, out io.Writer) (any, error) {
+					_, err := out.Write(data)
+					return nil, err
+				}
+				linkWorkerCalls(t, c, "workstation", true, calls)
+				m, _, _ := c.store.GetMachine("workstation")
+				j := model.Job{ID: "20261201-190411-d0c5fd09", WorkDir: t.TempDir(), Artifacts: []string{"out/*"}}
+				var log bytes.Buffer
+				_, archive, err := c.bringBackArtifacts(context.Background(), m, j, &log)
+				defer os.Remove(archive)
+				if err == nil || !strings.Contains(log.String(), "warning collecting artifacts") {
+					t.Errorf("kept for the client %v: error %v, log %q", keep, err, log.String())
+				}
+				if _, err := os.Stat(c.artifactPath(j.ID)); err == nil {
+					t.Error("the damaged archive waits for its client")
+				}
+			}
+		})
+		t.Run("client, "+name, func(t *testing.T) {
+			stateDir := socketDir(t)
+			c, err := New(Config{StateDir: stateDir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() { _ = c.ServeUnix(ctx) }()
+			time.Sleep(100 * time.Millisecond)
+			j := model.Job{ID: "20261201-190411-d0c5fd09", WorkDir: t.TempDir(), Artifacts: []string{"out/*"}}
+			if err := os.MkdirAll(filepath.Dir(c.artifactPath(j.ID)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(c.artifactPath(j.ID), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := NewClient(stateDir).DeliverArtifacts(ctx, j); err == nil {
+				t.Error("a damaged archive was delivered as the job's result")
+			}
+			if _, err := os.Stat(c.artifactPath(j.ID)); err != nil {
+				t.Errorf("the coordinator's copy went with the failed delivery: %v", err)
+			}
+		})
 	}
 }

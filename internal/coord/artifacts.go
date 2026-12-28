@@ -127,6 +127,8 @@ func artifactNames(archive string) ([]string, error) {
 // eachArtifact calls fn for each regular file in a gzipped tar read from r,
 // with its path cleaned and anything absolute or outside skipped. fn reads
 // the file's body from the tar as it streams: nothing is held in memory.
+// An archive that came damaged or cut short is an error, which may come
+// after fn had files of it: its checksum is at its end.
 func eachArtifact(r io.Reader, fn func(rel string, size int64, body io.Reader) error) error {
 	br := bufio.NewReader(r)
 	if _, err := br.Peek(1); err == io.EOF {
@@ -141,6 +143,11 @@ func eachArtifact(r io.Reader, fn func(rel string, size int64, body io.Reader) e
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
+			// The tar can end before the gzip around it, which checks what
+			// it unpacked only where it ends.
+			if _, err := io.Copy(io.Discard, gz); err != nil {
+				return fmt.Errorf("damaged archive: %w", err)
+			}
 			return nil
 		}
 		if err != nil {

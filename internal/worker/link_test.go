@@ -4,9 +4,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -85,5 +87,44 @@ func TestCollectArtifactsOfAFolder(t *testing.T) {
 	}
 	if len(names) != 2 || names[0] != "tmp/screenshots/a.png" || names[1] != "tmp/screenshots/nested/b.html" {
 		t.Fatalf("got %q", names)
+	}
+}
+
+// A big artifact streams from its file: a worker that held it would take
+// that room from the jobs on its machine.
+func TestABigArtifactStaysOutOfTheWorkersMemory(t *testing.T) {
+	const size = 300 << 20
+	work := t.TempDir()
+	big := filepath.Join(work, "result.bin")
+	if err := os.WriteFile(big, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(big, size); err != nil {
+		t.Fatal(err)
+	}
+	pr, pw := io.Pipe()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	go func() { pw.CloseWithError(collectArtifacts("", "", work, []string{"*.bin"}, pw)) }()
+	gz, err := gzip.NewReader(pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(gz)
+	hdr, err := tr.Next()
+	if err != nil || hdr.Name != "result.bin" {
+		t.Fatalf("got %v %v", hdr, err)
+	}
+	if n, err := io.Copy(io.Discard, tr); err != nil || n != size {
+		t.Fatalf("%d bytes came, %v", n, err)
+	}
+	if _, err := tr.Next(); err != io.EOF {
+		t.Fatalf("after it: %v", err)
+	}
+	runtime.ReadMemStats(&after)
+	alloc := (after.TotalAlloc - before.TotalAlloc) >> 20
+	t.Logf("sending %d MB allocated %d MB", size>>20, alloc)
+	if alloc > 32 {
+		t.Errorf("sending %d MB allocated %d MB", size>>20, alloc)
 	}
 }

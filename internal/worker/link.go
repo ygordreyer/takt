@@ -952,14 +952,7 @@ func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.W
 	gz := gzip.NewWriter(out)
 	tw := tar.NewWriter(gz)
 	for _, rel := range files {
-		data, err := os.ReadFile(filepath.Join(dir, rel))
-		if err != nil {
-			return err
-		}
-		if err := tw.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel), Mode: 0o644, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
-			return err
-		}
-		if _, err := tw.Write(data); err != nil {
+		if err := addArtifact(tw, dir, rel); err != nil {
 			return err
 		}
 	}
@@ -967,6 +960,28 @@ func collectArtifacts(repoID, jobID, workDir string, patterns []string, out io.W
 		return err
 	}
 	return gz.Close()
+}
+
+// addArtifact copies the file at rel in dir to tw, never held in memory: a
+// job's artifact can be gigabytes. One that something still writes to goes
+// as long as it was when it was opened.
+func addArtifact(tw *tar.Writer, dir, rel string) error {
+	f, err := os.Open(filepath.Join(dir, rel))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: filepath.ToSlash(rel), Mode: 0o644, Size: st.Size(), Typeflag: tar.TypeReg}); err != nil {
+		return err
+	}
+	if _, err := io.CopyN(tw, f, st.Size()); err != nil {
+		return fmt.Errorf("artifact %s: %w", rel, err)
+	}
+	return nil
 }
 
 // AgentProgram is the takt the coding agents run, for their MCP server and

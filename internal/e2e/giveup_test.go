@@ -268,6 +268,7 @@ func TestCancelIfQueuedRacesTheStart(t *testing.T) {
 			})
 		}
 		close(open)
+		time.Sleep(200 * time.Millisecond) // about half of them come before it opens
 		f.must(f.takt("machine", "set", "m1", "--jobs", "on"))
 		wg.Wait()
 		if all[0].code != 0 {

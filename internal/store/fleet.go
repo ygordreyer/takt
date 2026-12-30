@@ -86,6 +86,25 @@ func (s *Store) SetSeatLocks(name string, locks []string) error {
 	return s.patchMachine(name, patch)
 }
 
+func (s *Store) SetInteractive(name string, on bool) error {
+	return s.patchMachine(name, map[string]any{"interactive": on})
+}
+
+func (s *Store) SetInteractiveKeep(name string, cores, memMB *int) error {
+	patch := map[string]any{}
+	if cores != nil {
+		patch["interactive_keep_cores"] = *cores
+	}
+	if memMB != nil {
+		patch["interactive_keep_mem_mb"] = *memMB
+	}
+	return s.patchMachine(name, patch)
+}
+
+func (s *Store) SetInteractiveApplied(name string, on bool) error {
+	return s.patchMachine(name, map[string]any{"interactive_applied": on})
+}
+
 func (s *Store) patchMachine(name string, patch map[string]any) error {
 	raw, err := json.Marshal(patch)
 	if err != nil {

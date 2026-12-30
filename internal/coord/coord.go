@@ -139,6 +139,8 @@ type Coordinator struct {
 
 	stopWinVMFn     func(host model.Machine, jobID string, attempt int) // tests replace destroying a Windows job's VM
 	waiters         map[string][]chan model.Job
+	unsaved         map[string]model.Job // terminal jobs awaiting disk space, under c.mu
+	writeHold       time.Time
 	sealedSecrets   map[string]map[string]string
 	interactiveFn   func(ctx context.Context, m model.Machine, on bool) ([]string, error) // tests replace applying Interactive mode on a machine
 	capabilitiesFn  func(ctx context.Context, m model.Machine, caps worker.Capabilities) error
@@ -203,6 +205,7 @@ func New(cfg Config) (*Coordinator, error) {
 	}
 	c.loadSealed()
 	c.relocateLogs()
+	c.recoverUnsaved()
 	c.tokens = &tokenStore{path: filepath.Join(cfg.StateDir, "tokens.json")}
 	c.hub = &link.Hub{Auth: c.authorizeWorker, Credential: c.tokens.credential, OnConnect: c.linkConnected, OnDisconnect: c.linkDisconnected, Name: c.selfName}
 	if cert, pin, err := link.LoadOrCreateCert(cfg.StateDir); err == nil {
@@ -289,6 +292,12 @@ func (c *Coordinator) reattachRunningJobs(machine string) {
 	for _, j := range running {
 		if j.AttachedTo != "" {
 			continue // it ends with the job it shares, which is reattached
+		}
+		c.mu.Lock()
+		_, ended := c.unsaved[j.ID]
+		c.mu.Unlock()
+		if ended {
+			continue
 		}
 		if c.tokens.ephemeralJob(winVMMachine(j)) == j.ID {
 			// It runs in a Windows VM, not on its host: attach there once
@@ -842,6 +851,15 @@ func (c *Coordinator) Submit(j model.Job) (model.Job, error) {
 	j.SealedSecrets = nil // Never persist ciphertext or secrets in SQLite.
 
 	c.mu.Lock()
+	// A retry may have passed validation first and even started the job.
+	if cur, again, err := c.alreadySubmitted(j); again || err != nil {
+		c.mu.Unlock()
+		return cur, err
+	}
+	if len(c.unsaved) > 0 || time.Now().Before(c.writeHold) {
+		c.mu.Unlock()
+		return j, errors.New("the coordinator couldn't save job output. Check its disk space and try again in a minute")
+	}
 	if len(sealedCopy) > 0 {
 		if err := c.keepSealedLocked(j.ID, sealedCopy); err != nil {
 			// Still runs if the coordinator stays up; a restart would fail it loudly.
@@ -898,7 +916,8 @@ const (
 
 func (c *Coordinator) scheduleTick() {
 	c.mu.Lock()
-	if c.draining {
+	c.retryEndsLocked()
+	if c.draining || len(c.unsaved) > 0 || time.Now().Before(c.writeHold) {
 		c.mu.Unlock()
 		return
 	}
@@ -1152,6 +1171,9 @@ func (c *Coordinator) saveRun(j model.Job, attempt int) bool {
 }
 
 func (c *Coordinator) isRunLocked(jobID string, attempt int) bool {
+	if _, ended := c.unsaved[jobID]; ended {
+		return false
+	}
 	cur, ok, _ := c.store.GetJob(jobID)
 	return ok && cur.State == model.StateRunning && cur.Attempt() == attempt
 }
@@ -1186,10 +1208,13 @@ func (c *Coordinator) runJob(j model.Job, m model.Machine) {
 	if j.Attempt() > 0 {
 		logFlags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
 	}
-	_ = os.WriteFile(attachOffsetPath(j.LogPath), []byte("0"), 0o600)
+	if err := os.WriteFile(attachOffsetPath(j.LogPath), []byte("0"), 0o600); err != nil {
+		c.outputFailure(j, m, err)
+		return
+	}
 	file, err := os.OpenFile(j.LogPath, logFlags, 0o600)
 	if err != nil {
-		c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, "create log: "+err.Error(), "infra", m)
+		c.outputFailure(j, m, err)
 		return
 	}
 	defer file.Close()
@@ -1496,9 +1521,7 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 
 	file, err := os.OpenFile(j.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		if !c.isStopping() {
-			c.finishJob(j.ID, model.StateLost, 1, 0, 0, 0, "open log: "+err.Error(), "infra", m)
-		}
+		c.outputFailure(j, m, err)
 		return
 	}
 	defer file.Close()
@@ -1510,6 +1533,10 @@ func (c *Coordinator) attachAndFinish(j model.Job, m model.Machine, offset int64
 		res = c.remoteFor(m).AttachJob(ctx, j.ID, j.Attempt(), offset, cw)
 		dropped := strings.HasPrefix(res.InfraError, "link:")
 		cw.end(dropped)
+		if cw.err != nil {
+			c.outputFailure(j, m, cw.err)
+			return
+		}
 		offset += cw.n
 		// A dropped link (the worker restarting to update, a network blip)
 		// leaves the job running on the worker: attach again once the
@@ -1764,13 +1791,10 @@ func (c *Coordinator) finishJob(jobID string, state model.JobState, exitCode, pe
 // file, "" for none) the jobs attached to it get as well.
 func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitCode, peakMemMB int, avgCores, peakCores float64, reason, wasteCause string, m model.Machine, artifacts string) {
 	m = c.hostOf(m) // history, sizing and failures count against the physical machine
-	if j, ok, _ := c.store.GetJob(jobID); ok {
-		_ = os.Remove(attachOffsetPath(j.LogPath)) // the job is over; nothing attaches again
-	}
 	now := time.Now()
 	c.mu.Lock()
 	j, ok, _ := c.store.GetJob(jobID)
-	if !ok || j.State != model.StateRunning {
+	if _, ended := c.unsaved[jobID]; ended || !ok || j.State != model.StateRunning {
 		// Already over, or back in the queue (its machine was stopped):
 		// the run that ended here no longer decides how the job ends.
 		c.mu.Unlock()
@@ -1807,26 +1831,26 @@ func (c *Coordinator) finishJobSharing(jobID string, state model.JobState, exitC
 			c.cancelLocked(act.JobID, act.Reason, "fail_fast")
 		}
 	}
-	_ = c.store.SaveJob(j)
+	j = c.saveEndLocked(j)
 
 	// The jobs attached to this one end as it did, with its artifacts. They
 	// are read from the store, so a job attached before a coordinator
 	// restart, or while this one's artifacts came back, still ends with it.
 	var attachedFinished []model.Job
 	for _, aj := range c.attachedToLocked(jobID) {
-		aj.State = state
-		aj.ExitCode = exitCode
+		aj.State = j.State
+		aj.ExitCode = j.ExitCode
 		aj.PeakMemMB = peakMemMB
 		aj.PeakGPUMemMB = j.PeakGPUMemMB
 		aj.Machine, aj.VM = j.Machine, j.VM
-		if reason != "" {
-			aj.Reason = reason + " (in job " + j.ID + ", whose run it shared)"
+		if j.Reason != "" {
+			aj.Reason = j.Reason + " (in job " + j.ID + ", whose run it shared)"
 		}
 		// It ran as the job it attached to: without that job's start,
 		// its duration came out as the time since year 1.
 		aj.StartedAt = j.StartedAt
 		aj.EndedAt = now
-		_ = c.store.SaveJob(aj)
+		aj = c.saveEndLocked(aj)
 		attachedFinished = append(attachedFinished, aj)
 	}
 	c.mu.Unlock()
@@ -1901,7 +1925,7 @@ func (c *Coordinator) cancelJobLocked(j model.Job, reason, wasteCause string) er
 // Wait blocks until jobID reaches a terminal state.
 func (c *Coordinator) Wait(ctx context.Context, jobID string) (model.Job, error) {
 	c.mu.Lock()
-	j, ok, err := c.store.GetJob(jobID)
+	j, ok, err := c.callerJobLocked(jobID)
 	if err != nil || !ok {
 		c.mu.Unlock()
 		return model.Job{}, fmt.Errorf("job %s not found", jobID)
@@ -1980,6 +2004,13 @@ func (c *Coordinator) Status() (model.StatusSummary, error) {
 	p50, p90, waste, dedupeHits, _ := c.store.ComputeMetrics(time.Now().Add(-24 * time.Hour))
 
 	c.mu.Lock()
+	if len(c.unsaved) > 0 {
+		for _, j := range c.unsaved {
+			recent = append(recent, j)
+		}
+		running = slices.DeleteFunc(running, func(j model.Job) bool { _, ended := c.unsaved[j.ID]; return ended })
+		queued = slices.DeleteFunc(queued, func(j model.Job) bool { _, ended := c.unsaved[j.ID]; return ended })
+	}
 	c.sealedForLocked(queued) // their wait reasons name machines without their secrets
 	draining := c.draining
 	borrows, stuckInside := maps.Clone(c.borrows), maps.Clone(c.stuckInside)

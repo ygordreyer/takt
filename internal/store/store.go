@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS machine_order (
 	return nil
 }
 
-// UpsertMachine preserves the current submission policy on conflict.
+// UpsertMachine preserves submission, admission and Interactive settings on conflict.
 // Probes and link changes can be holding a snapshot from before the
 // administrator changed it. Only a rename transfers an existing policy.
 func (s *Store) UpsertMachine(m model.Machine) error {
@@ -165,6 +165,11 @@ func (s *Store) writeMachine(m model.Machine, rename, existing bool) error {
              'command_power', machines.data -> 'command_power',
              '_wake', machines.data -> '_wake',
              '_sleep', machines.data -> '_sleep',
+             'paused_since', machines.data -> 'paused_since',
+             'interactive', machines.data -> CASE WHEN json_type(machines.data,'$.interactive') IS NULL THEN 'desktop' ELSE 'interactive' END,
+             'interactive_keep_cores', machines.data -> 'interactive_keep_cores',
+             'interactive_keep_mem_mb', machines.data -> 'interactive_keep_mem_mb',
+             'interactive_applied', machines.data -> 'interactive_applied',
              'draining_since', machines.data -> 'draining_since',
              'remove_when_drained', machines.data -> 'remove_when_drained'))
 		 END`,

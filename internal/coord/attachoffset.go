@@ -27,14 +27,18 @@ type countingWriter struct {
 	log    string // the log's path; its record is next to it
 	held   []byte // the start of what may be a mark, which no note may split
 	record *os.File
+	err    error // local write failure, even when the link wraps it
 }
 
 func (c *countingWriter) Write(p []byte) (int, error) {
+	if c.err != nil {
+		return 0, c.err
+	}
 	data := append(c.held, p...)
 	whole := len(data) - joblog.PartialMark(data)
 	c.held = bytes.Clone(data[whole:])
-	if err := c.write(data[:whole]); err != nil {
-		return 0, err
+	if c.err = c.write(data[:whole]); c.err != nil {
+		return 0, c.err
 	}
 	return len(p), nil
 }
@@ -43,38 +47,50 @@ func (c *countingWriter) write(p []byte) error {
 	if len(p) == 0 {
 		return nil
 	}
-	if st, err := os.Stat(c.log); err == nil {
-		c.put(fmt.Sprintf("%d %d", st.Size(), len(p)))
+	st, err := os.Stat(c.log)
+	if err != nil {
+		return err
+	}
+	if err := c.put(fmt.Sprintf("%d %d", st.Size(), len(p))); err != nil {
+		return err
 	}
 	n, err := c.w.Write(p)
 	c.n += int64(n)
-	c.put("")
-	return err
+	if err != nil {
+		return err
+	}
+	if n != len(p) {
+		return io.ErrShortWrite
+	}
+	return c.put("")
 }
 
 // put records how far the log is, and the write that is about to be made.
 // It overwrites the record in place, at one length: a crash never leaves it
 // empty or half written.
-func (c *countingWriter) put(pending string) {
+func (c *countingWriter) put(pending string) error {
 	if c.record == nil {
 		f, err := os.OpenFile(attachOffsetPath(c.log), os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
-			return
+			return err
 		}
 		c.record = f
 	}
-	_, _ = c.record.WriteAt(fmt.Appendf(nil, "%-20d %-40s\n", c.base+c.n, pending), 0)
+	_, err := c.record.WriteAt(fmt.Appendf(nil, "%-20d %-40s\n", c.base+c.n, pending), 0)
+	return err
 }
 
 // end is called when no more comes. When the link dropped, what was held
 // back comes again with the next attach.
 func (c *countingWriter) end(dropped bool) {
-	if !dropped {
-		_ = c.write(c.held)
+	if !dropped && c.err == nil {
+		c.err = c.write(c.held)
 	}
 	c.held = nil
 	if c.record != nil {
-		_ = c.record.Close()
+		if err := c.record.Close(); c.err == nil {
+			c.err = err
+		}
 		c.record = nil
 	}
 }

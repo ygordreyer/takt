@@ -165,7 +165,7 @@ func (c *Coordinator) waitRound(ctx context.Context, jobID, round string) (model
 	defer cancel()
 	j, err := c.Wait(roundCtx, jobID)
 	if err != nil && roundCtx.Err() != nil && ctx.Err() == nil {
-		if cur, ok, serr := c.store.GetJob(jobID); serr == nil && ok {
+		if cur, ok, serr := c.jobForCaller(jobID); serr == nil && ok {
 			return cur, nil
 		}
 	}

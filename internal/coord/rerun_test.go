@@ -111,3 +111,34 @@ func TestTheSameSubmitIsOneJob(t *testing.T) {
 		t.Fatal(again, err)
 	}
 }
+
+func TestRetryAtCreationPreservesTheStoredRun(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		c, j, _ := onceJob(t, "before-start", &model.Launch{Machine: "m1", Acked: true})
+		retry := model.Job{ID: j.ID, Command: j.Command}
+		if shared {
+			retry = renderJob(t.TempDir())
+			retry.ID = j.ID
+			j.Command = retry.Command
+			lead := j
+			lead.ID, lead.DedupeKey = "lead", dedupeKey(retry)
+			if err := c.store.SaveJob(lead); err != nil {
+				t.Fatal(err)
+			}
+			j.AttachedTo = lead.ID
+			if err := c.store.SaveJob(j); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Both requests already passed the handler's first lookup.
+		got, err := c.Submit(retry)
+		stored, _, _ := c.store.GetJob(j.ID)
+		if err != nil || !got.LaunchUsed() || !stored.LaunchUsed() || stored.State != model.StateRunning || got.AttachedTo != j.AttachedTo {
+			t.Errorf("shared=%v: reply %s, stored %s, launch %v, err %v", shared, got.State, stored.State, stored.Launch, err)
+		}
+		retry.Command = "another command"
+		if _, err := c.Submit(retry); err == nil {
+			t.Error("a different command replaced the run")
+		}
+	}
+}

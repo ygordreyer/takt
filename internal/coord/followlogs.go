@@ -29,7 +29,7 @@ var followEvery = 250 * time.Millisecond
 // followLog serves job id's log from offset and what is added to it,
 // until the job ends or the client goes away.
 func (c *Coordinator) followLog(w http.ResponseWriter, r *http.Request, id string, offset int64) {
-	j, ok, err := c.store.GetJob(id)
+	j, ok, err := c.jobForCaller(id)
 	if err != nil || !ok {
 		http.Error(w, "not found", 404)
 		return
@@ -48,7 +48,7 @@ func (c *Coordinator) followLog(w http.ResponseWriter, r *http.Request, id strin
 	for {
 		// Read the state before the log: a job that ended has all its
 		// output in the file by then, so the read after it is the last.
-		cur, ok, _ := c.store.GetJob(id)
+		cur, ok, _ := c.jobForCaller(id)
 		over := !ok || cur.State.Terminal()
 		if ok {
 			j = cur

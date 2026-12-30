@@ -658,3 +658,48 @@ func TestAWaitOnlyAPersonEndsIsMarked(t *testing.T) {
 		t.Fatalf("jobs off on the only machine online: %q", w.why)
 	}
 }
+
+func TestLateMachineWritesKeepJobsOffAndInteractiveSettings(t *testing.T) {
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	m := model.Machine{Name: "box", Cores: 12, MemTotalMB: 32000}
+	if err := c.store.UpsertMachine(m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.StopUsing(m.Name, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SetInteractive(m.Name, true, "test"); err != nil {
+		t.Fatal(err)
+	}
+	cores, mem := 3, 8192
+	if err := c.SetInteractiveKeep(m.Name, &cores, &mem, "test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, write := range []func(model.Machine) error{c.store.UpdateMachine, c.store.UpsertMachine} {
+		m.Version += "x"
+		if err := write(m); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := c.store.GetMachine(m.Name)
+		if err != nil || got.Version != m.Version || !got.Paused() || !got.InteractiveMode() || got.InteractiveKeepCores != cores || got.InteractiveKeepMemMB != mem {
+			t.Errorf("after %q: paused=%v interactive=%v keep=%d/%d err=%v", got.Version, got.Paused(), got.InteractiveMode(), got.InteractiveKeepCores, got.InteractiveKeepMemMB, err)
+		}
+	}
+	stale, _, _ := c.store.GetMachine(m.Name)
+	if _, err := c.StopUsing(m.Name, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SetInteractive(m.Name, false, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.store.UpdateMachine(stale); err != nil {
+		t.Fatal(err)
+	}
+	if cur, _, _ := c.store.GetMachine(m.Name); cur.Paused() || cur.InteractiveMode() {
+		t.Fatal("stale write undid resume or Interactive off")
+	}
+}

@@ -39,8 +39,7 @@ func (c *Coordinator) SetInteractive(name string, on bool, from string) (said []
 		}
 		fmt.Fprintf(os.Stderr, "takt: Interactive mode %s for %s, from %s\n", state, name, from)
 	}
-	m.Interactive = &on
-	if err := c.store.UpdateMachine(m); err != nil {
+	if err := c.store.SetInteractive(name, on); err != nil {
 		return nil, err
 	}
 	c.triggerTick()
@@ -74,6 +73,7 @@ func (c *Coordinator) SetInteractiveKeep(name string, cores, memMB *int, from st
 		if sched.KeepCores(m) == sched.KeepCores(model.Machine{Cores: m.Cores}) {
 			m.InteractiveKeepCores = 0 // Takt's own share: nothing to remember
 		}
+		cores = &m.InteractiveKeepCores
 	}
 	if memMB != nil {
 		switch n, most := *memMB, sched.MaxKeepMemMB(m); {
@@ -87,6 +87,7 @@ func (c *Coordinator) SetInteractiveKeep(name string, cores, memMB *int, from st
 		if *memMB == sched.InteractiveMemMB {
 			m.InteractiveKeepMemMB = 0
 		}
+		memMB = &m.InteractiveKeepMemMB
 	}
 	if m.InteractiveKeepCores != was.InteractiveKeepCores || m.InteractiveKeepMemMB != was.InteractiveKeepMemMB {
 		if from == "" {
@@ -95,7 +96,7 @@ func (c *Coordinator) SetInteractiveKeep(name string, cores, memMB *int, from st
 		fmt.Fprintf(os.Stderr, "takt: Interactive mode keeps %d cores and %s on %s (%d and %s before), from %s\n",
 			sched.KeepCores(m), sched.GB(sched.KeepMemMB(m)), name, sched.KeepCores(was), sched.GB(sched.KeepMemMB(was)), from)
 	}
-	if err := c.store.UpdateMachine(m); err != nil {
+	if err := c.store.SetInteractiveKeep(name, cores, memMB); err != nil {
 		return err
 	}
 	c.triggerTick()
@@ -150,8 +151,7 @@ func (c *Coordinator) applyInteractive(name string) []string {
 	if cur.InteractiveApplied != nil && *cur.InteractiveApplied == on {
 		return said
 	}
-	cur.InteractiveApplied = &on
-	_ = c.store.UpdateMachine(cur)
+	_ = c.store.SetInteractiveApplied(name, on)
 	return said
 }
 

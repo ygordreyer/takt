@@ -3,16 +3,20 @@ package coord
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"takt.now/takt/internal/joblog"
 	"takt.now/takt/internal/model"
+	"takt.now/takt/internal/worker"
 )
 
 func openLog(t *testing.T) (string, *os.File) {
@@ -158,5 +162,165 @@ func TestANoteBeforeTheFirstOutputCostsNoOutput(t *testing.T) {
 	_ = joblog.Split(string(raw), &out, io.Discard)
 	if done.State != model.StateDone || out.String() != "finished\n" {
 		t.Fatalf("%s (%s), output %q", done.State, done.Reason, out.String())
+	}
+}
+
+func TestOutputPositionLastsUntilPrune(t *testing.T) {
+	c, j, m := onceJob(t, "", nil)
+	j.LogPath = filepath.Join(c.logsDir, j.ID+".log")
+	if err := c.store.SaveJob(j); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(attachOffsetPath(j.LogPath), []byte("123"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.finishJob(j.ID, model.StateDone, 0, 0, 0, 0, "", "", m)
+	if got := readAttachOffset(j.LogPath); got != 123 {
+		t.Errorf("restart would replay from %d", got)
+	}
+	done, _, _ := c.store.GetJob(j.ID)
+	done.EndedAt = time.Now().Add(-2 * KeepJobsFor)
+	if err := c.store.SaveJob(done); err != nil {
+		t.Fatal(err)
+	}
+	c.prune()
+	if _, err := os.Stat(attachOffsetPath(j.LogPath)); !os.IsNotExist(err) {
+		t.Fatalf("offset after prune: %v", err)
+	}
+}
+
+func TestARejectedLogWriteKeepsTheLastPosition(t *testing.T) {
+	log, file := openLog(t)
+	cw := &countingWriter{w: file, log: log}
+	if _, err := io.WriteString(cw, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(cw, "second"); err == nil {
+		t.Fatal("accepted a write on a closed log")
+	}
+	cw.end(true)
+	if got := readAttachOffset(log); got != 5 {
+		t.Fatalf("resume from %d, want 5", got)
+	}
+}
+
+func TestLocalOutputFailureEndsTheRun(t *testing.T) {
+	for _, what := range []string{"log", "offset", "flush"} {
+		t.Run(what, func(t *testing.T) {
+			c, j, _ := onceJob(t, "", nil)
+			j.LogPath = filepath.Join(c.logsDir, j.ID+".log")
+			if err := c.store.SaveJob(j); err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			stopped := make(chan struct{}, 1)
+			commands := testWorkerCalls(j.Machine)
+			commands["attach"] = func(ctx context.Context, args []string, in io.Reader, out io.Writer) (any, error) {
+				calls.Add(1)
+				data := "worker output"
+				if what == "flush" {
+					data = "\x1b"
+				}
+				_, err := io.WriteString(out, data)
+				return worker.ExecResult{}, err
+			}
+			c.stopFn = func(model.Machine, string) { stopped <- struct{}{} }
+			linkWorkerCalls(t, c, j.Machine, false, commands)
+			m, _, _ := c.store.GetMachine(j.Machine)
+			block := attachOffsetPath(j.LogPath)
+			if what == "log" {
+				block = j.LogPath
+			}
+			if err := os.Mkdir(block, 0700); err != nil {
+				t.Fatal(err)
+			}
+			go c.attachAndFinish(j, m, 0, 0)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			got, err := c.Wait(ctx, j.ID)
+			if err != nil || got.State != model.StateInterrupted || got.ExitCode != model.ExitJobInterrupted {
+				t.Fatalf("waiting: %s %s %v", got.State, got.Reason, err)
+			}
+			select {
+			case <-stopped:
+			case <-ctx.Done():
+				t.Fatal("worker never stopped")
+			}
+			if what != "log" && calls.Load() != 1 {
+				t.Fatalf("%d attachments", calls.Load())
+			}
+			if _, err := c.Submit(model.Job{Command: "next"}); err == nil || !strings.Contains(err.Error(), "disk space") {
+				t.Fatal("accepted more work after losing output")
+			}
+		})
+	}
+}
+
+func TestAFullDatabaseEndsWaitAndFollow(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		c, err := New(Config{StateDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { c.Close() }()
+		srv := httptest.NewServer(c.routes())
+		defer srv.Close()
+		client := &Client{http: srv.Client(), base: srv.URL}
+		j := renderJob(t.TempDir())
+		j.ID, j.State, j.Machine = "once", model.StateRunning, "m1"
+		j.DedupeKey = dedupeKey(j)
+		j.LogPath = filepath.Join(c.logsDir, j.ID+".log")
+		j.CreatedAt, j.StartedAt = time.Now(), time.Now()
+		if err := c.store.SaveJob(j); err != nil {
+			t.Fatal(err)
+		}
+		shared, err := c.Submit(renderJob(t.TempDir()))
+		if err != nil || shared.AttachedTo != j.ID {
+			t.Fatal("no shared job", err)
+		}
+		db, err := sql.Open("sqlite", filepath.Join(c.stateDir, "takt.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.Exec("CREATE TRIGGER full BEFORE UPDATE ON jobs BEGIN SELECT RAISE(FAIL, 'disk full'); END"); err != nil {
+			t.Fatal(err)
+		}
+		c.finishJob(j.ID, model.StateDone, 0, 0, 0, 0, "", "", model.Machine{Name: j.Machine})
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		for _, id := range []string{j.ID, shared.ID} {
+			got, err := client.Wait(ctx, id)
+			if err != nil || got.State != model.StateInterrupted {
+				t.Fatalf("wait on %s: %s %v", id, got.State, err)
+			}
+			if _, err := client.FollowLogs(ctx, id, io.Discard); err != nil {
+				t.Fatal("follow", err)
+			}
+		}
+		if restart {
+			srv.Close()
+			c.Close()
+			restarted, err := New(Config{StateDir: c.stateDir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c = restarted
+			if got, err := c.Wait(ctx, j.ID); err != nil || got.State != model.StateInterrupted {
+				t.Fatalf("after restart while full: %v %v", got.State, err)
+			}
+		}
+		if _, err := db.Exec("DROP TRIGGER full"); err != nil {
+			t.Fatal(err)
+		}
+		c.scheduleTick()
+		for _, id := range []string{j.ID, shared.ID} {
+			if done, _, _ := c.store.GetJob(id); done.State != model.StateInterrupted {
+				t.Fatalf("restart=%v: %s still %s after space returned", restart, id, done.State)
+			}
+		}
 	}
 }

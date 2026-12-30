@@ -3,9 +3,11 @@ package coord
 import (
 	"context"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
@@ -139,4 +141,54 @@ func testWorkerCalls(name string) map[string]link.Command {
 		}
 	}
 	return calls
+}
+
+func TestServeLinkWaitsForItsAddress(t *testing.T) {
+	c, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.ServeLink(t.Context(), "127.0.0.1:invalid:port"); err == nil {
+		t.Fatal("accepted a malformed address")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	tries := 0
+	first := make(chan struct{}, 1)
+	listen := func(network, addr string) (net.Listener, error) {
+		tries++
+		if tries == 1 {
+			first <- struct{}{}
+			return nil, &net.OpError{Op: "listen", Err: syscall.EADDRNOTAVAIL}
+		}
+		return net.Listen(network, addr)
+	}
+	go func() { done <- c.serveLink(ctx, "127.0.0.1:0", listen) }()
+	waitFor(t, "the worker listener to retry", 7*time.Second, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.linkPort != ""
+	})
+	<-first
+	linkWorker(t, c, "late-box", false)
+	cancel()
+	if err := <-done; err != nil || tries != 2 {
+		t.Fatalf("listener ended after %d calls: %v", tries, err)
+	}
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	tries = 0
+	go func() { done <- c.serveLink(ctx, "127.0.0.1:0", listen) }()
+	<-first
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil || tries != 1 {
+			t.Fatalf("cancelled retry: %d calls, %v", tries, err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("listener outlived cancellation")
+	}
 }

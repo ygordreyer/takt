@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"text/template"
 	"time"
 
@@ -822,7 +823,21 @@ func (c *Coordinator) RemoveMachine(name string) error {
 
 // ServeLink listens for workers: their links, the installer, and binaries.
 func (c *Coordinator) ServeLink(ctx context.Context, addr string) error {
-	ln, err := net.Listen("tcp", addr)
+	return c.serveLink(ctx, addr, net.Listen)
+}
+
+func (c *Coordinator) serveLink(ctx context.Context, addr string, listen func(string, string) (net.Listener, error)) error {
+	ln, err := listen("tcp", addr)
+	// At login the configured interface can come up after the service.
+	const wsaAddrNotAvail = syscall.Errno(10049)
+	for errors.Is(err, syscall.EADDRNOTAVAIL) || runtime.GOOS == "windows" && errors.Is(err, wsaAddrNotAvail) {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(3 * time.Second):
+			ln, err = listen("tcp", addr)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -1098,6 +1113,9 @@ func (c *Coordinator) linkConnected(name string, hello link.Hello) {
 	// any probe makes it online, so no fleet job lands there first.
 	if c.tokens.takeNotUsed(name) && !m.Paused() {
 		m.PausedSince = time.Now()
+		if ok {
+			_, _ = c.StopUsing(name, true)
+		}
 		fmt.Fprintf(os.Stderr, "takt: %s joined with Run jobs here off, as its join line asked\n", name)
 	}
 	m.VMsByDefault = hello.VMsByDefault && hello.OS == "windows"
